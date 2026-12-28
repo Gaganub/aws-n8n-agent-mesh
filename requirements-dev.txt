@@ -10,3 +10,5 @@ prometheus-client>=0.20
 locust>=2.29
 pyyaml>=6.0
 matplotlib>=3.8
+python-hcl2>=4.3
+

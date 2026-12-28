@@ -33,3 +33,11 @@ data/
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Terraform
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/.terraform/
+infra/terraform/.terraform.lock.hcl
+infra/terraform/terraform.tfvars
+infra/terraform/crash.log
