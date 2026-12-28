@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Deterministic pre-filter + strict-schema LLM triage mesh for n8n workflows"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "aws-n8n-agent-mesh contributors" }]
 keywords = ["n8n", "triage", "pydantic", "fastapi", "llm-router", "redis"]
 classifiers = [
@@ -39,6 +39,9 @@ include = ["src*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Make the checkout importable without an install step, so `pytest` and
+# `python -m pytest` behave identically in CI and on a developer machine.
+pythonpath = ["."]
 addopts = "-q --strict-markers --strict-config"
 markers = [
     "slow: generates chart artefacts",
