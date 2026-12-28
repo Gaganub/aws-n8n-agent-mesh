@@ -22,7 +22,7 @@ or a CI check, and the ones that only run in CI say so.
  ─────────────────             ────────────────────────────────────          ──────────────────────────
  event JSON, headers  ──────►  validate → sanitise → route → prompt   ──────► model text
  error payloads       ──────►  /v1/dlq/n8n (token-gated intake)        ◄────── model output (never trusted)
- operator             ──────►  /v1/dlq, /metrics (token-gated)
+ operator             ──────►  /v1/dlq (token-gated), /metrics (aggregates only)
 ```
 
 1. **Model output is attacker-controlled text.** It is parsed, repaired only for
@@ -38,6 +38,13 @@ or a CI check, and the ones that only run in CI say so.
 3. **Operators are authenticated** when `OPS_API_TOKEN` is set (constant-time
    comparison). When it is unset, dead-letter payloads are redacted and the
    worker logs a startup warning. Any deployment beyond a laptop must set it.
+   `/metrics` is not token-gated by design — Prometheus scrapers do not carry
+   bearer tokens — so it exposes aggregate counters only and must be restricted
+   at the network layer (the Terraform reference allows port 8000 from the ALB
+   security group alone).
+4. **Deployment identity is federated.** CI assumes an IAM role through GitHub
+   OIDC with a trust policy pinned to one repository *and* one branch; no static
+   AWS keys exist in the repository, the workflows or the Terraform state.
 
 ## Threats and mitigations
 
@@ -54,6 +61,8 @@ or a CI check, and the ones that only run in CI say so.
 | Container breakout | Non-root (uid 10001), read-only rootfs, `cap_drop: ALL`, `no-new-privileges` | `Dockerfile`, `docker-compose.yml`, CI compose boot |
 | Compromised CI credentials | GitHub OIDC only, trust policy pinned to repo + ref, no static AWS keys | `infra/terraform/`, ADR-0009 |
 | SSRF via event links | Links are validated as `HttpUrl` and never fetched | `src/schemas.py` |
+| Metrics leaking inbox content | `/metrics` carries only aggregate counters and histograms; no label contains event text, sender or subject. It is disabled unless `METRICS_ENABLED=true`, and in the AWS reference port 8000 is reachable only from the ALB security group, so scrapers must live in the VPC | `tests/test_observability.py`, `infra/terraform/network.tf` |
+| Thread exhaustion starving requests | `WORKER_THREADS` sets an explicit AnyIO ceiling (default 80); provider calls carry timeouts and bounded retries, so a slow provider cannot pin threads forever | ADR-0005, `eval/load_test.py` |
 
 ## What is deliberately not covered
 
