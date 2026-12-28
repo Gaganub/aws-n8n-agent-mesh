@@ -131,14 +131,28 @@ def test_fifty_concurrent_requests_call_the_model_once(tmp_path: Path) -> None:
     statuses = [response.status_code for response in responses]
 
     assert provider.calls == 1, f"expected exactly one model call, saw {provider.calls}"
-    assert statuses.count(200) == 1
-    assert statuses.count(409) == 49
-    duplicates = [response for response in responses if response.status_code == 409]
-    assert all(response.json()["detail"]["error"] == "duplicate_in_flight" for response in duplicates)
-    assert all(response.headers["retry-after"] == "15" for response in duplicates)
-    winner = next(response for response in responses if response.status_code == 200)
-    assert winner.json()["route"] == "llm"
-    assert winner.json()["degraded"] == []
+    assert set(statuses) <= {200, 409}, f"unexpected statuses: {sorted(set(statuses))}"
+
+    # Two legitimate 200s exist, and the split between them is timing-dependent:
+    #   * exactly one request wins the lease and pays for the model (duplicate=false,
+    #     route="llm");
+    #   * a request that arrives after the winner persisted its result is served
+    #     from the cache (duplicate=true, route="cache") -- also a 200, and also
+    #     zero tokens;
+    #   * everything in between collides with the live lease (409).
+    # Asserting "one 200 and 49 409s" would be asserting a race outcome; with the
+    # threadpool raised to WORKER_THREADS this window becomes reachable in tests.
+    winners = [r for r in responses if r.status_code == 200 and r.json()["duplicate"] is False]
+    cached = [r for r in responses if r.status_code == 200 and r.json()["duplicate"] is True]
+    in_flight = [r for r in responses if r.status_code == 409]
+
+    assert len(winners) == 1
+    assert len(winners) + len(cached) + len(in_flight) == 50
+    assert winners[0].json()["route"] == "llm"
+    assert winners[0].json()["degraded"] == []
+    assert all(r.json()["route"] == "cache" for r in cached)
+    assert all(r.json()["detail"]["error"] == "duplicate_in_flight" for r in in_flight)
+    assert all(r.headers["retry-after"] == "15" for r in in_flight)
 
 
 def test_completed_duplicate_is_served_from_cache_without_a_model_call(tmp_path: Path) -> None:
