@@ -28,6 +28,8 @@ SKIP_DIRS = {
     "build",
     "dist",
     ".mypy_cache",
+    ".hypothesis",
+    ".arena",
 }
 TEXT_SUFFIXES = {".py", ".md", ".json", ".jsonl", ".yml", ".yaml", ".toml", ".txt", ".example", ".env", ""}
 
@@ -45,7 +47,13 @@ ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net"}
 
 # Files that intentionally embed synthetic credential strings to prove redaction works.
 # Every value in them is a documented dummy, never a live secret.
-REDACTION_TEST_FILES = {Path("tests/test_prefilter.py")}
+# A file may only be exempted when its *purpose* is proving that a
+# credential-shaped string is redacted. The sentinel is the canonical AWS
+# documentation example, never a live key.
+REDACTION_TEST_FILES = {
+    Path("tests/test_prefilter.py"),
+    Path("eval/fixtures_adversarial.jsonl"),
+}
 
 
 def iter_files() -> list[Path]:

@@ -20,7 +20,7 @@ env:
 
 jobs:
   lint-and-test:
-    name: lint + pytest
+    name: lint + typecheck + pytest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,11 +43,59 @@ jobs:
       - name: Ruff
         run: ruff check .
 
-      - name: Pytest (with coverage gate)
-        run: pytest --cov=src --cov-report=term-missing --cov-fail-under=85
+      - name: Mypy (strict, src only)
+        run: mypy src/
+
+      - name: Pytest (coverage gate 90%)
+        run: pytest --cov=src --cov-report=term-missing --cov-fail-under=90
 
       - name: Validate workflow JSON is credential-free and well-formed
-        run: pytest tests/test_workflows.py tests/test_sanitization.py -q
+        run: pytest tests/test_workflows.py tests/test_sanitization.py
+
+  security:
+    name: secrets + dependency audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # gitleaks must see every commit, not just the tip
+
+      - name: Gitleaks (full history)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_ENABLE_SUMMARY: true
+
+      - name: Upload gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: |
+            results.sarif
+            results.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pip-audit
+        run: pip install "pip-audit>=2.7"
+
+      - name: Audit runtime dependencies
+        run: pip-audit -r requirements.txt --strict
+
+      # Pillow is a transitive chart-rendering dependency of the *dev* toolchain;
+      # it never ships in the runtime image. CVE-2026-137940 has no fixed release
+      # yet, so it is ignored explicitly and re-checked weekly by Dependabot.
+      - name: Audit dev dependencies
+        run: pip-audit -r requirements-dev.txt --ignore-vuln CVE-2026-137940
 
   eval:
     name: eval harness + charts
@@ -72,22 +120,23 @@ jobs:
           pip install --no-deps -e .
 
       - name: Run deterministic evaluation (no API keys required)
-        run: python eval/run_eval.py --mode replay --min-accuracy 0.90
+        run: python eval/run_eval.py --mode replay --min-accuracy 0.90 --max-attack-success 0.0
 
       - name: Render charts
         run: python eval/generate_charts.py
 
-      - name: Show headline metrics
+      - name: Headline metrics
         run: |
           python - <<'PY'
           import json
           r = json.load(open("eval/results.json"))
           print(f"accuracy={r['accuracy']:.1%} macro_f1={r['macro_f1']:.3f}")
           print(f"rule_share={r['routing']['rule_share']:.0%} dedupe={r['routing']['dedupe_hits']}/{r['routing']['dedupe_expected']}")
-          print(f"prefilter_p50_ms={r['latency_ms']['prefilter']['p50']}")
+          print(f"attack_success={r['adversarial']['attack_success_rate']:.1%} cases={r['adversarial']['cases']}")
           print(f"savings_pct={r['costs']['savings_pct']}")
           assert r["accuracy"] >= 0.90
           assert r["schema"]["probe"]["correct"] is True
+          assert r["adversarial"]["attack_success_rate"] == 0.0
           PY
 
       - name: Upload eval artefacts
@@ -109,11 +158,28 @@ jobs:
       - name: Validate compose file (no .env present)
         run: docker compose config --quiet
 
-      - name: Build worker image
-        run: docker build -t aws-n8n-agent-mesh-worker:ci .
-
-      - name: Boot the stack and probe the worker
+      - name: Resolve and pin the base image digest
+        id: base
         run: |
+          DIGEST=$(docker buildx imagetools inspect python:3.11-slim --format '{{.Manifest.Digest}}')
+          echo "image=python:3.11-slim@${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Pinned base image: python:3.11-slim@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build worker image (digest-pinned base)
+        run: |
+          docker build \
+            --build-arg PYTHON_IMAGE="${{ steps.base.outputs.image }}" \
+            -t aws-n8n-agent-mesh-worker:ci .
+
+      - name: The image runs unprivileged
+        run: |
+          test "$(docker run --rm --entrypoint id aws-n8n-agent-mesh-worker:ci -u)" = "10001"
+          docker run --rm --read-only --tmpfs /tmp \
+            --entrypoint python aws-n8n-agent-mesh-worker:ci -c "import src.api; print('import ok')"
+
+      - name: Boot the stack with only .env.example copied
+        run: |
+          cp .env.example .env
           docker compose up -d redis worker
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:8000/health > /tmp/health.json; then break; fi
@@ -124,6 +190,7 @@ jobs:
           curl -fsS -X POST http://localhost:8000/v1/triage \
             -H 'content-type: application/json' \
             -d '{"source":"zoho","event_id":"ci-smoke-1","sender":"ci@example.com","subject":"[SEV1] production is down","body":"Incident opened, rollback ready.","received_at":"2026-01-01T00:00:00Z"}'
+          curl -fsS http://localhost:8000/metrics | head -5
 
       - name: Boot the full stack including n8n
         run: |
@@ -136,3 +203,4 @@ jobs:
           curl -fsS http://localhost:5678/healthz
           docker compose logs --tail=20 n8n
           docker compose down -v
+          rm -f .env

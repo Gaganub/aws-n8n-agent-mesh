@@ -1,0 +1,12 @@
+# Gitleaks configuration: full-history scan, with two documented exceptions.
+#
+# The adversarial corpus deliberately contains a credential-shaped sentinel so
+# the redaction test can prove it never reaches a prompt. It is the canonical
+# AWS documentation example, not a live key, and the scanner stays strict
+# everywhere else.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The adversarial corpus deliberately carries the AWS documentation example key so the redaction test can prove it never reaches a prompt"
+paths = ['''eval/fixtures_adversarial.jsonl''']

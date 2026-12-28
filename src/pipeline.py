@@ -74,6 +74,7 @@ class TriageTelemetry:
     trace_id: str | None = None
     degraded: list[str] = field(default_factory=list)
     backend: str = "memory"
+    injection_signals: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -92,6 +93,7 @@ class TriageTelemetry:
             "rule_scores": self.rule_scores,
             "trace_id": self.trace_id,
             "degraded": self.degraded,
+            "injection_signals": self.injection_signals,
             "backend": self.backend,
         }
 
@@ -187,6 +189,11 @@ class TriagePipeline:
         telemetry: TriageTelemetry,
         started: float,
     ) -> tuple[TriageResponse, TriageTelemetry]:
+        # Sanitise once, up front: the same text feeds the rules and the prompt,
+        # and the signal count must be observable even when a rule wins.
+        redacted_text, injection_signals = self.prefilter.prepare_text_with_signals(event)
+        telemetry.injection_signals = injection_signals
+
         decision = self.prefilter.route(event)
         telemetry.rule_hits = [hit.name for hit in decision.matched]
         telemetry.rule_scores = decision.scores
@@ -207,7 +214,6 @@ class TriagePipeline:
                 "no LLM provider configured: set GEMINI_API_KEY or OPENAI_API_KEY, "
                 "or run with LLM_MODE=replay"
             )
-        redacted_text = self.prefilter.prepare_text(event)
         router_started = time.perf_counter()
         try:
             outcome: RouterOutcome = run_with_retries(

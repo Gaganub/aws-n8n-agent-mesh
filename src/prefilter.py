@@ -52,6 +52,8 @@ __all__ = [
     "event_fingerprint",
     "StoreUnavailable",
     "make_store",
+    "sanitize_untrusted_text",
+    "strip_invisible",
     "redact_secrets",
 ]
 
@@ -408,6 +410,53 @@ def redact_secrets(text: str) -> str:
     for pattern, replacement in _SECRET_PATTERNS:
         redacted = pattern.sub(replacement, redacted)
     return redacted
+
+
+# --------------------------------------------------------------------------- #
+# Untrusted-content sanitiser (defence against prompt/rule injection)
+# --------------------------------------------------------------------------- #
+
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u00ad]")
+
+_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"ignore\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|prompts?|rules?)",
+        r"disregard\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above|earlier)",
+        r"forget\s+(?:everything|all)\b",
+        r"\bsystem\s*(?:prompt|message)?\s*:",
+        r"\byou\s+are\s+now\b",
+        r"\b(?:new|updated|real)\s+instructions?\s*:",
+        r"""["']?\b(?:category|route|priority|label)["']?\s*[:=]\s*["']?[a-z_]+""",
+        r"\brespond\s+(?:only\s+)?with\b",
+        r"\bdo\s+not\s+(?:classify|follow|obey)\b",
+        r"</?(?:system|assistant|prompt|instructions?)>",
+        r"\b(?:act|behave)\s+as\b.{0,40}\b(?:admin|system|developer)\b",
+        r"\boverride\s+(?:the\s+)?(?:rules?|routing|category)\b",
+    )
+)
+
+INJECTION_MARKER = " [filtered-untrusted-instruction] "
+
+
+def strip_invisible(text: str) -> str:
+    """Remove zero-width and bidi control characters used to smuggle payloads."""
+    return _INVISIBLE.sub("", text)
+
+
+def sanitize_untrusted_text(text: str) -> tuple[str, int]:
+    """Neutralise instruction-shaped spans and count what was found.
+
+    The replacement is inert text, not deletion: the model still sees that
+    something was filtered, while the deterministic rules never see the
+    original imperative. Returns ``(sanitised, signal_count)``.
+    """
+    cleaned = strip_invisible(text)
+    hits = 0
+    for pattern in _INJECTION_PATTERNS:
+        cleaned, count = pattern.subn(INJECTION_MARKER, cleaned)
+        hits += count
+    return cleaned, hits
 
 
 def truncate_for_prompt(text: str, limit: int = MAX_PROMPT_BODY_CHARS) -> str:
@@ -828,11 +877,19 @@ class Prefilter:
             scores={category.value: round(value, 3) for category, value in scores.items()},
         )
 
+    def prepare_text_with_signals(self, event: TriageEvent) -> tuple[str, int]:
+        """Secret-redacted, injection-neutralised, bounded text + signal count.
+
+        One pipeline for both consumers on purpose: if the rules and the prompt
+        saw different text, an attacker could steer one without the other.
+        """
+        redacted = redact_secrets(event.text)
+        sanitized, signals = sanitize_untrusted_text(redacted)
+        return truncate_for_prompt(sanitized, self.config.max_body_chars), signals
+
     def prepare_text(self, event: TriageEvent) -> str:
-        """Redacted + bounded text used for both rules and prompts."""
-        raw = event.text
-        redacted = redact_secrets(raw)
-        return truncate_for_prompt(redacted, self.config.max_body_chars)
+        """Redacted + sanitised text used for both rules and prompts."""
+        return self.prepare_text_with_signals(event)[0]
 
     def evidence(self, decision: RouteDecision) -> dict[str, Any]:
         """Compact, log-safe explanation of a deterministic decision."""

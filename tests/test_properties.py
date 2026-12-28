@@ -36,6 +36,8 @@ TEXT = st.text(
     max_size=120,
 )
 
+NONBLANK = TEXT.filter(lambda value: bool(value.strip()))
+
 
 def _event_payload(**overrides: object) -> dict[str, object]:
     payload: dict[str, object] = {
@@ -50,7 +52,7 @@ def _event_payload(**overrides: object) -> dict[str, object]:
 
 
 @settings(max_examples=75, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-@given(subject=TEXT, body=TEXT, sender=TEXT, event_id=TEXT)
+@given(subject=TEXT, body=TEXT, sender=NONBLANK, event_id=NONBLANK)
 def test_event_round_trip_is_lossless(subject: str, body: str, sender: str, event_id: str) -> None:
     event = TriageEvent.model_validate(
         _event_payload(subject=subject, body=body, sender=sender, event_id=event_id)

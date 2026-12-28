@@ -50,6 +50,7 @@ __all__ = [
 ]
 
 MAX_BODY_CHARS = 20_000
+MAX_LABEL_CHARS = 64
 MAX_RATIONALE_CHARS = 600
 
 
@@ -142,6 +143,9 @@ class TriageEvent(BaseModel):
     @classmethod
     def _normalise_labels(cls, value: list[str]) -> list[str]:
         cleaned = [label.strip().lower() for label in value if label.strip()]
+        oversized = [label for label in cleaned if len(label) > MAX_LABEL_CHARS]
+        if oversized:
+            raise ValueError(f"labels must be <= {MAX_LABEL_CHARS} characters")
         return sorted(set(cleaned))
 
     @property

@@ -42,6 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:  # allow `python eval/run_eval.py` from anywhere
     sys.path.insert(0, str(REPO_ROOT))
 
+from eval.adversarial import ADVERSARIAL_PATH, evaluate_adversarial, load_adversarial  # noqa: E402
 from src.dlq import DeadLetterQueue, RetryPolicy  # noqa: E402
 from src.pipeline import TriagePipeline  # noqa: E402
 from src.prefilter import InMemoryDedupeStore, Prefilter  # noqa: E402
@@ -510,6 +511,9 @@ def _print_summary(results: dict[str, Any]) -> None:
           f"${costs['monthly_baseline_usd']:.2f} raw at {costs['monthly_events']} events")
     print(f"schema probes   : {probe['accepted']} accepted / {probe['repaired']} repaired / "
           f"{probe['rejected']} rejected (correct: {probe['correct']})")
+    adversarial = results["adversarial"]
+    print(f"adversarial     : {adversarial['cases']} cases | attack success "
+          f"{adversarial['attack_success_rate']:.1%} ({adversarial['attack_successes']} successes)")
     if results["errors"]:
         print(f"errors          : {len(results['errors'])}")
         for error in results["errors"][:5]:
@@ -530,6 +534,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixtures", type=Path, default=FIXTURES_PATH)
     parser.add_argument("--monthly-events", type=int, default=12_000)
     parser.add_argument("--min-accuracy", type=float, default=0.0)
+    parser.add_argument(
+        "--max-attack-success",
+        type=float,
+        default=0.0,
+        help="fail if the adversarial attack success rate exceeds this (default: 0.0)",
+    )
+    parser.add_argument("--adversarial", type=Path, default=ADVERSARIAL_PATH)
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
 
@@ -543,6 +554,8 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode, latency_profile=args.latency_profile, dlq_path=Path(tmpdir) / "dlq.jsonl"
         )
         outcomes, dedupe_hits, errors = evaluate(pipeline, fixtures)
+        adversarial_cases = load_adversarial(args.adversarial)
+        adversarial = evaluate_adversarial(pipeline, adversarial_cases)
 
     results = summarise(
         outcomes,
@@ -553,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         latency_profile=profile_label,
         errors=errors,
     )
+    results["adversarial"] = adversarial
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
@@ -572,6 +586,11 @@ def main(argv: list[str] | None = None) -> int:
         failures.append("idempotency: not every replay was deduplicated")
     if results["errors"]:
         failures.append(f"{len(results['errors'])} fixture(s) failed to triage")
+    attack_rate = results["adversarial"]["attack_success_rate"]
+    if attack_rate > args.max_attack_success:
+        failures.append(
+            f"attack success rate {attack_rate:.1%} exceeds {args.max_attack_success:.1%}"
+        )
 
     if failures:
         for failure in failures:

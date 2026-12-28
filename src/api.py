@@ -284,7 +284,11 @@ def create_app(settings: Settings | None = None, pipeline: TriagePipeline | None
             )
 
         request.app.state.last_telemetry = telemetry
-        return JSONResponse(status_code=200, content=response.model_dump(mode="json"))
+        return JSONResponse(
+            status_code=200,
+            headers={"x-injection-signals": str(telemetry.injection_signals)},
+            content=response.model_dump(mode="json"),
+        )
 
     @application.get("/v1/dlq", tags=["ops"])
     def dlq_tail(request: Request, limit: int = 20) -> dict[str, Any]:
