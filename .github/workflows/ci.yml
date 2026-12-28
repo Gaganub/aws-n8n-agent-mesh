@@ -200,31 +200,59 @@ jobs:
           docker run --rm --read-only --tmpfs /tmp \
             --entrypoint python aws-n8n-agent-mesh-worker:ci -c "import src.api; print('import ok')"
 
+      # Every failure is reported as a check annotation: job logs live behind a
+      # signed blob URL that is not always retrievable, annotations always are.
       - name: Boot the stack with only .env.example copied
         run: |
+          set -uo pipefail
+          fail() { echo "::error title=$1::$(printf '%s' "$2" | tr '\n' '|' | cut -c1-900)"; exit 1; }
+
           cp .env.example .env
-          docker compose up -d redis worker
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8000/health > /tmp/health.json; then break; fi
+
+          out="$(docker compose up -d redis worker 2>&1)" || fail "compose up failed" "$out"
+          printf '%s\n' "$out"
+
+          ready=""
+          for i in $(seq 1 45); do
+            if curl -fsS http://localhost:8000/health > /tmp/health.json 2>/dev/null; then ready=yes; break; fi
             sleep 2
           done
+          if [ -z "$ready" ]; then
+            fail "worker /health never became ready" \
+              "$(cat /tmp/health.json 2>/dev/null) || ps: $(docker compose ps --format '{{.Name}} {{.Status}}' | tr '\n' '; ') || logs: $(docker compose logs --tail=30 worker 2>&1)"
+          fi
           cat /tmp/health.json
-          python -c "import json; d=json.load(open('/tmp/health.json')); assert d['status'] in {'ok','degraded'}, d"
-          curl -fsS -X POST http://localhost:8000/v1/triage \
+          python -c "import json; d=json.load(open('/tmp/health.json')); assert d['status'] in {'ok','degraded'}, d" \
+            || fail "health payload not ok/degraded" "$(cat /tmp/health.json)"
+
+          code="$(curl -sS -o /tmp/triage.json -w '%{http_code}' -X POST http://localhost:8000/v1/triage \
             -H 'content-type: application/json' \
-            -d '{"source":"zoho","event_id":"ci-smoke-1","sender":"ci@example.com","subject":"[SEV1] production is down","body":"Incident opened, rollback ready.","received_at":"2026-01-01T00:00:00Z"}'
-          curl -fsS http://localhost:8000/metrics | head -5
+            -d '{"source":"zoho","event_id":"ci-smoke-1","sender":"ci@example.com","subject":"[SEV1] production is down","body":"Incident opened, rollback ready.","received_at":"2026-01-01T00:00:00Z"}')"
+          [ "$code" = "200" ] || fail "triage returned $code" "$(cat /tmp/triage.json)"
+          cat /tmp/triage.json
+
+          code="$(curl -sS -o /tmp/metrics.txt -w '%{http_code}' http://localhost:8000/metrics)"
+          [ "$code" = "200" ] || fail "metrics returned $code" "$(head -c 400 /tmp/metrics.txt)"
+          head -5 /tmp/metrics.txt
 
       - name: Boot the full stack including n8n
         run: |
-          docker compose up -d
+          set -uo pipefail
+          fail() { echo "::error title=$1::$(printf '%s' "$2" | tr '\n' '|' | cut -c1-900)"; exit 1; }
+
+          out="$(docker compose up -d 2>&1)" || fail "compose up (full stack) failed" "$out"
+
+          ready=""
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:5678/healthz; then break; fi
+            if curl -fsS http://localhost:5678/healthz > /tmp/n8n.json 2>/dev/null; then ready=yes; break; fi
             sleep 3
           done
           docker compose ps
-          curl -fsS http://localhost:5678/healthz
-          docker compose logs --tail=20 n8n
+          if [ -z "$ready" ]; then
+            fail "n8n /healthz never became ready" \
+              "$(cat /tmp/n8n.json 2>/dev/null) || ps: $(docker compose ps --format '{{.Name}} {{.Status}}' | tr '\n' '; ') || logs: $(docker compose logs --tail=30 n8n 2>&1)"
+          fi
+          cat /tmp/n8n.json
           docker compose down -v
           rm -f .env
 
