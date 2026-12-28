@@ -55,8 +55,12 @@ jobs:
   security:
     name: secrets + dependency audit
     runs-on: ubuntu-latest
+    # `pull-requests: read` is required, not optional: on pull_request events
+    # gitleaks-action lists the PR's commits through the API, and without this
+    # scope it fails in seconds before scanning anything.
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
