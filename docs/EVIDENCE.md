@@ -9,7 +9,7 @@ Status vocabulary:
 | Status | Meaning |
 |---|---|
 | **verified locally** | Ran in this workspace; the command is below and the artefact is committed |
-| **CI-only** | Cannot run here (no docker, no cloud, no terraform binary); enforced by a CI job |
+| **verified in CI** | Cannot run here (no docker, no cloud, no terraform binary), so it runs in CI; the run is green |
 | **never run** | No execution has happened. Do not quote it as if it had |
 | **modelled** | Derived from a stated assumption, not measured |
 
@@ -27,7 +27,7 @@ binary.
 .venv/bin/python -m pytest --cov=src --cov-report=term
 ```
 
-**334 passed, 1 skipped, 94 % statement+branch coverage** (1 714 statements, 85
+**336 passed, 1 skipped, 94 % statement+branch coverage** (1 714 statements, 85
 missed; 374 branches, 45 partial). The skip is the workflow error-handler's
 "calls the worker" case, which is deliberately inapplicable. The console quote
 in `README.md` is regenerated from this command, not hand-typed.
@@ -144,7 +144,7 @@ those.
 | Metrics are off when `METRICS_ENABLED=false` | 404 test in the same file | verified locally |
 | The committed dashboard is generated, not hand-edited | `observability/build_dashboard.py` rewrites `grafana/dashboards/triage.json`; a test parses the JSON and checks panel targets | verified locally |
 | Prometheus scrapes `worker:8000/metrics` | `observability/prometheus.yml`, asserted by test | verified locally |
-| Grafana is provisioned from files (anonymous viewer, admin password from env) | `observability/grafana/provisioning/` | verified locally (files); **compose profile boot is CI-only** |
+| Grafana is provisioned from files (anonymous viewer, admin password from env) | `observability/grafana/provisioning/` | verified locally (files); **compose profile boot is verified in CI** |
 | Trace ids correlate API responses, logs and metrics | `tests/test_observability.py` resolves a `trace_id` end to end | verified locally |
 
 There is no screenshot of a running Grafana dashboards page, because no Docker
@@ -153,9 +153,10 @@ left to whoever runs `docker compose --profile observability up`.
 
 ---
 
-## 5. Containers and the local stack — CI-only
+## 5. Containers and the local stack — verified in CI
 
-`.github/workflows/ci.yml` job `compose`:
+`.github/workflows/ci.yml` job `compose` (green on the pull request for this
+branch):
 
 * builds the image with a digest-pinned base (`--build-arg PYTHON_IMAGE=…@sha256:…`);
 * asserts the runtime uid is **10001** and that the image imports cleanly under
@@ -164,9 +165,20 @@ left to whoever runs `docker compose --profile observability up`.
   triage request, reads `/metrics`;
 * boots the full stack including n8n, waits on `:5678/healthz`, then tears down.
 
-**None of this ran in this workspace** (no Docker daemon). It is also the only
-place the image is built, so treat "the container works" as CI-verified until a
-green run exists in the repository's Actions tab.
+**None of this can run in this workspace** (no Docker daemon), so CI is the only
+place the image is built and the stack is booted. That job earned its keep on the
+first real run — it found three defects that every local test had passed over:
+
+1. the image could not `import src.api`, because `prometheus_client` and `anyio`
+   were declared only in `requirements-dev.txt`. Fixed, and `tests/test_packaging.py`
+   now fails locally for that whole class of bug.
+2. the v1 contract fixture was silently ignored by git (`tests/data/` matched the
+   `data/` rule), so three compat tests failed only in a clean checkout. Fixed.
+3. `redis:7.4-alpine` restart-looped with `setpriv: setresuid failed` under
+   `cap_drop: ALL`; the entrypoint needs `SETUID`/`SETGID` to drop privileges. Fixed.
+
+A green run in the Actions tab is the evidence. Locally, only the files and the
+static tests can be checked.
 
 ---
 
@@ -174,11 +186,11 @@ green run exists in the repository's Actions tab.
 
 | Claim | Mechanism | Status |
 |---|---|---|
-| No secrets, keys or private keys in history | `gitleaks` over full history, plus `tests/test_sanitization.py` scanning the working tree **and** `git log -p` | CI-only (gitleaks binary absent here); sanitisation test verified locally |
+| No secrets, keys or private keys in history | `gitleaks` over full history, plus `tests/test_sanitization.py` scanning the working tree **and** `git log -p` | verified in CI (gitleaks binary absent here); sanitisation test verified locally |
 | No non-reserved e-mail domains or real orgs | same test | verified locally |
 | No AWS account ids | `tests/test_sanitization.py` + `tests/test_infra.py` | verified locally |
 | Secrets only referenced by ARN in AWS | Terraform `valueFrom` + `tests/test_infra.py` | verified locally (static) |
-| Dependencies free of known CVEs | `pip-audit --strict` in CI | CI-only |
+| Dependencies free of known CVEs | `pip-audit --strict` in CI | verified in CI |
 | Injection attempts fail | 26-case adversarial corpus, 0.0 % success | verified locally |
 
 `docs/AUDIT.md` holds the original audit and the ADRs holding each decision.
@@ -190,7 +202,7 @@ green run exists in the repository's Actions tab.
 | Claim | Evidence | Status |
 |---|---|---|
 | HCL parses | `tests/test_infra.py` parses every `.tf` with `python-hcl2` | verified locally |
-| Format and provider schema are valid | `terraform fmt -check` + `init -backend=false` + `validate` in CI job `terraform` | CI-only — **no terraform binary here** |
+| Format and provider schema are valid | `terraform fmt -check` + `init -backend=false` + `validate` in CI job `terraform` | **verified in CI** (green: fmt, init and validate all pass) |
 | Security shape (private subnets, no public IPs, ALB-only ingress, read-only rootfs, capability drop, OIDC aud+sub pinning) | `tests/test_infra.py` | verified locally (static) |
 | The stack deploys | — | **never run**; no AWS account was touched |
 
@@ -207,7 +219,7 @@ sequence, the cost model and this limitation in its last section.
 | No embedded credentials; every `$env.*` is documented | same | verified locally |
 | Every failure branch reaches the DLQ | same | verified locally |
 | The error handler redacts before any egress | same | verified locally |
-| n8n actually imports and executes them | compose smoke test boots n8n and imports via the profile in CI | **CI-only, and partial**: the smoke test proves the stack starts, not that each workflow's IMAP/GitHub credentials work — those are yours to attach |
+| n8n actually imports and executes them | compose smoke test boots n8n and imports via the profile in CI | **verified in CI, and partial**: the smoke test proves the stack starts, not that each workflow's IMAP/GitHub credentials work — those are yours to attach |
 
 ---
 

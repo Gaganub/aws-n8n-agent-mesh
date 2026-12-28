@@ -405,7 +405,7 @@ aws-n8n-agent-mesh/
 │   ├── build_dashboard.py        # generates the Grafana dashboard
 │   └── grafana/                  # dashboards + file-based provisioning
 ├── infra/terraform/              # AWS reference: VPC, ALB, ECS, ElastiCache, OIDC role
-├── tests/                        # 334 tests: contracts, routing, DLQ, API, security, workflows, infra
+├── tests/                        # 336 tests: contracts, routing, DLQ, API, security, workflows, infra, packaging
 ├── docs/
 │   ├── EVIDENCE.md               # every claim, its command, its verification status
 │   ├── AUDIT.md                  # original engineering audit
@@ -428,7 +428,7 @@ make ci           # ruff + mypy (src, eval) + fixtures check + coverage gate
 make test         # the suite alone
 ```
 
-**334 passed, 1 skipped, 94% coverage.** The suite covers contract rejection, the JSON repair ladder,
+**336 passed, 1 skipped, 94% coverage.** The suite covers contract rejection, the JSON repair ladder,
 deterministic routing and abstention, idempotency and TTL behaviour, retry/backoff maths, DLQ writes and
 replay, every API status code, trace-id propagation, injection defence, workflow graph integrity,
 Terraform invariants, env-var documentation, and repository hygiene (including git history).

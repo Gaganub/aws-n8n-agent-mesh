@@ -67,11 +67,28 @@ with its verification status.
 * Charts are regenerated from committed JSON only; every chart states its
   method and sample size in the footer, and simulated latency is labelled rather
   than drawn as if it were measured.
-* Test suite grew from 200 to 334 tests at 94 % coverage; the coverage gate
+* Test suite grew from 200 to 336 tests at 94 % coverage; the coverage gate
   moved from 85 % to 90 %.
 
 ### Fixed
 
+* **The container image was unbuildable in practice**: `prometheus-client` and
+  `anyio` were dev-only dependencies, so `import src.api` failed inside the
+  image. Both are now runtime dependencies, and `tests/test_packaging.py` derives
+  the requirement from the AST of `src/*.py`.
+* **The v1 contract fixture was never committed**: a `data/` ignore rule
+  swallowed `tests/data/`, so three compatibility tests passed only in a
+  developer checkout. The rule is anchored to `/data/` and the fixture is in git.
+* **Redis restart-looped under a hardened compose profile**: the current
+  `redis:7.4-alpine` entrypoint needs `SETUID`/`SETGID` to drop privileges, so
+  `cap_drop: ALL` made it exit 127. Those two capabilities are now the only ones
+  it has.
+* **`security` job could not scan pull requests**: `gitleaks-action` needs
+  `pull-requests: read` to resolve a PR's commit range, so it failed in seconds
+  on every PR while passing on push.
+* The concurrency test asserted one particular race outcome instead of the
+  contract; it now pins the contract (one model call, one non-duplicate 200,
+  cache hits marked duplicate, everything else 409).
 * Duplicate suppression under concurrent delivery no longer depends on a
   read-then-write race.
 * Schema-repair failures terminate immediately instead of being retried into a
