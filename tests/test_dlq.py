@@ -25,12 +25,14 @@ def test_delay_is_capped() -> None:
     assert policy.delay_for(6) == 5.0
 
 
-def test_jitter_stays_within_bounds() -> None:
-    policy = RetryPolicy(base_delay=1.0, factor=1.0, jitter=0.25)
+def test_full_jitter_is_bounded_below_the_ceiling() -> None:
+    policy = RetryPolicy(base_delay=1.0, factor=1.0)
     rng = random.Random(7)
     samples = [policy.delay_for(1, rng=rng) for _ in range(200)]
-    assert all(0.75 <= sample <= 1.25 for sample in samples)
+    assert all(0.0 <= sample <= 1.0 for sample in samples)
     assert len(set(samples)) > 1
+    mean = sum(samples) / len(samples)
+    assert 0.35 < mean < 0.65  # uniform(0, ceiling) -> mean ~= half the ceiling
 
 
 def test_zero_jitter_is_deterministic() -> None:

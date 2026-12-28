@@ -47,7 +47,13 @@ class Settings:
 
     redis_url: str | None = None
     allow_memory_fallback: bool = True
+    dedupe_fail_mode: str = "open"
     idempotency_ttl_seconds: int = 7 * 24 * 3600
+    idempotency_lease_seconds: int = 60
+    dedupe_memory_max_entries: int = 10_000
+    max_request_bytes: int = 262_144
+    ops_api_token: str | None = None
+    metrics_enabled: bool = True
     llm_mode: str = "auto"
     llm_max_attempts: int = 2
     llm_retry_attempts: int = 3
@@ -63,7 +69,13 @@ class Settings:
         return cls(
             redis_url=redis_url,
             allow_memory_fallback=_env_bool(resolved, "ALLOW_MEMORY_FALLBACK", True),
+            dedupe_fail_mode=(resolved.get("DEDUPE_FAIL_MODE", "open").strip().lower() or "open"),
             idempotency_ttl_seconds=_env_int(resolved, "IDEMPOTENCY_TTL_SECONDS", 7 * 24 * 3600),
+            idempotency_lease_seconds=_env_int(resolved, "IDEMPOTENCY_LEASE_SECONDS", 60),
+            dedupe_memory_max_entries=_env_int(resolved, "DEDUPE_MEMORY_MAX_ENTRIES", 10_000),
+            max_request_bytes=_env_int(resolved, "MAX_REQUEST_BYTES", 262_144),
+            ops_api_token=(resolved.get("OPS_API_TOKEN", "").strip() or None),
+            metrics_enabled=_env_bool(resolved, "METRICS_ENABLED", True),
             llm_mode=resolved.get("LLM_MODE", "auto").strip().lower() or "auto",
             llm_max_attempts=_env_int(resolved, "LLM_MAX_ATTEMPTS", 2),
             llm_retry_attempts=_env_int(resolved, "LLM_RETRY_ATTEMPTS", 3),

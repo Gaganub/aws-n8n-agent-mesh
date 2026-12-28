@@ -65,9 +65,27 @@ def test_health_reports_ok(client: TestClient) -> None:
     assert response.headers["x-request-id"]
 
 
-def test_request_id_is_echoed(client: TestClient) -> None:
-    response = client.get("/health", headers={"x-request-id": "trace-123"})
-    assert response.headers["x-request-id"] == "trace-123"
+def test_request_id_is_echoed_and_propagated(client: TestClient) -> None:
+    response = client.get("/health", headers={"x-request-id": "0123456789abcdef"})
+    assert response.headers["x-request-id"] == "0123456789abcdef"
+    assert response.headers["traceparent"] == "00-" + "0123456789abcdef" * 2 + "-0123456789abcdef-01"
+
+
+def test_untrusted_request_id_is_replaced_not_echoed(client: TestClient) -> None:
+    # A header value must never be able to smuggle newlines into a log line.
+    response = client.get("/health", headers={"x-request-id": "bad-id\nINJECTED"})
+    echoed = response.headers["x-request-id"]
+    assert echoed != "bad-id\nINJECTED"
+    assert len(echoed) == 16 and all(char in "0123456789abcdef" for char in echoed)
+
+
+def test_traceparent_is_accepted(client: TestClient) -> None:
+    trace_id = "fedcba9876543210"
+    response = client.get(
+        "/health",
+        headers={"traceparent": f"00-{trace_id * 2}-{trace_id}-01"},
+    )
+    assert response.headers["x-request-id"] == trace_id
 
 
 def test_triage_rule_path(client: TestClient) -> None:

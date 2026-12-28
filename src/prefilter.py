@@ -24,8 +24,11 @@ import logging
 import re
 import threading
 import time
+from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any, Protocol
 
 from src.schemas import Category, Priority, Source, TriageEvent
@@ -33,23 +36,27 @@ from src.schemas import Category, Priority, Source, TriageEvent
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "ClaimStatus",
     "DedupeDecision",
     "DedupeStore",
     "InMemoryDedupeStore",
     "Prefilter",
     "PrefilterConfig",
     "RedisDedupeStore",
+    "ResilientDedupeStore",
     "RouteDecision",
     "Rule",
     "RuleHit",
     "build_default_rules",
     "canonical_payload",
     "event_fingerprint",
+    "StoreUnavailable",
     "make_store",
     "redact_secrets",
 ]
 
 DEFAULT_TTL_SECONDS = 7 * 24 * 3600
+DEFAULT_LEASE_SECONDS = 60
 MAX_PROMPT_BODY_CHARS = 4_000
 
 
@@ -85,14 +92,36 @@ def idempotency_key(event: TriageEvent, *, prefix: str = "triage:idem") -> str:
     return f"{prefix}:{event.source}:{event_fingerprint(event)}"
 
 
-class DedupeStore(Protocol):
-    """Minimal surface shared by the Redis and in-memory implementations."""
+class ClaimStatus(StrEnum):
+    """Outcome of trying to own an event.
 
-    def claim(self, key: str, ttl_seconds: int) -> bool: ...
+    ``CLAIMED``      -- this caller owns the work and must finish or release it.
+    ``IN_FLIGHT``    -- another caller holds a live lease; retry after the hinted delay.
+    ``COMPLETED``    -- a validated result already exists; serve it from cache.
+    """
+
+    CLAIMED = "claimed"
+    IN_FLIGHT = "in_flight"
+    COMPLETED = "completed"
+
+
+class StoreUnavailable(RuntimeError):
+    """Raised when the dedupe backend is down and the policy is fail-closed."""
+
+
+class DedupeStore(Protocol):
+    """Minimal surface shared by the Redis, resilient and in-memory stores."""
+
+    @property
+    def backend(self) -> str: ...
+
+    def claim(self, key: str, lease_seconds: int) -> bool: ...
 
     def get_json(self, key: str) -> dict[str, Any] | None: ...
 
     def set_json(self, key: str, value: dict[str, Any], ttl_seconds: int) -> None: ...
+
+    def delete(self, key: str) -> None: ...
 
     def ping(self) -> bool: ...
 
@@ -100,30 +129,34 @@ class DedupeStore(Protocol):
 
 
 class InMemoryDedupeStore:
-    """Process-local fallback.
+    """Process-local, bounded LRU store.
 
-    Used by tests and by ``docker compose`` runs without Redis. It is explicitly
-    *not* a production store: two worker replicas would each hold their own set.
+    A single replica can run on this; a fleet cannot. It is the fallback during a
+    Redis outage and is capped so an indefinite outage cannot exhaust memory.
     """
 
     backend = "memory"
 
-    def __init__(self) -> None:
-        self._data: dict[str, tuple[str, float | None]] = {}
+    def __init__(self, max_entries: int = 10_000) -> None:
+        self._data: OrderedDict[str, tuple[str, float | None]] = OrderedDict()
         self._lock = threading.Lock()
+        self._max_entries = max(1, max_entries)
 
     def _expired(self, expires_at: float | None) -> bool:
         return expires_at is not None and expires_at <= time.time()
 
-    def claim(self, key: str, ttl_seconds: int) -> bool:
+    def claim(self, key: str, lease_seconds: int) -> bool:
         with self._lock:
             existing = self._data.get(key)
             if existing is not None:
                 _, expires_at = existing
                 if not self._expired(expires_at):
                     return False
-                self._data.pop(key, None)
-            self._data[key] = ("", time.time() + ttl_seconds)
+                del self._data[key]
+            self._data[key] = ("", time.time() + lease_seconds)
+            self._data.move_to_end(key)
+            while len(self._data) > self._max_entries:
+                self._data.popitem(last=False)
             return True
 
     def get_json(self, key: str) -> dict[str, Any] | None:
@@ -133,13 +166,21 @@ class InMemoryDedupeStore:
                 return None
             raw, expires_at = existing
             if self._expired(expires_at) or not raw:
-                self._data.pop(key, None)
+                del self._data[key]
                 return None
+            self._data.move_to_end(key)
             return json.loads(raw)
 
     def set_json(self, key: str, value: dict[str, Any], ttl_seconds: int) -> None:
         with self._lock:
             self._data[key] = (json.dumps(value), time.time() + ttl_seconds)
+            self._data.move_to_end(key)
+            while len(self._data) > self._max_entries:
+                self._data.popitem(last=False)
+
+    def delete(self, key: str) -> None:
+        with self._lock:
+            self._data.pop(key, None)
 
     def ping(self) -> bool:
         return True
@@ -148,21 +189,36 @@ class InMemoryDedupeStore:
         with self._lock:
             self._data.clear()
 
+    def size(self) -> int:
+        with self._lock:
+            return len(self._data)
+
 
 class RedisDedupeStore:
     """Redis-backed store using ``SET NX EX`` for atomic claims."""
 
     backend = "redis"
 
-    def __init__(self, url: str, *, socket_timeout: float = 2.0) -> None:
+    def __init__(
+        self,
+        url: str | None = None,
+        *,
+        client: Any | None = None,
+        socket_timeout: float = 2.0,
+    ) -> None:
+        if client is not None:
+            self._client = client
+            return
+        if not url:
+            raise ValueError("RedisDedupeStore needs a url or an injected client")
         import redis  # imported lazily so tests never need a server
 
         self._client = redis.Redis.from_url(
             url, decode_responses=True, socket_timeout=socket_timeout, socket_connect_timeout=socket_timeout
         )
 
-    def claim(self, key: str, ttl_seconds: int) -> bool:
-        return bool(self._client.set(key, "1", nx=True, ex=ttl_seconds))
+    def claim(self, key: str, lease_seconds: int) -> bool:
+        return bool(self._client.set(key, "1", nx=True, ex=lease_seconds))
 
     def get_json(self, key: str) -> dict[str, Any] | None:
         raw = self._client.get(key)
@@ -172,6 +228,9 @@ class RedisDedupeStore:
 
     def set_json(self, key: str, value: dict[str, Any], ttl_seconds: int) -> None:
         self._client.set(key, json.dumps(value), ex=ttl_seconds)
+
+    def delete(self, key: str) -> None:
+        self._client.delete(key)
 
     def ping(self) -> bool:
         try:
@@ -184,20 +243,148 @@ class RedisDedupeStore:
             self._client.close()
 
 
-def make_store(url: str | None, *, allow_memory: bool = True) -> DedupeStore:
-    """Build a store from ``REDIS_URL``, degrading loudly to memory."""
-    if not url:
+class ResilientDedupeStore:
+    """Fail-open (or fail-closed) wrapper with a cooldown circuit breaker.
+
+    ADR-0002: a cache outage must not take triage offline, but it also must not
+    be silent. After ``failure_threshold`` consecutive errors the primary is
+    skipped for ``cooldown_seconds`` so requests stop paying a socket timeout,
+    and ``degraded_reasons()`` reports the state to every response and to
+    ``/health``.
+    """
+
+    def __init__(
+        self,
+        primary: DedupeStore,
+        fallback: DedupeStore,
+        *,
+        fail_mode: str = "open",
+        failure_threshold: int = 3,
+        cooldown_seconds: float = 30.0,
+        degraded: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if fail_mode not in {"open", "closed"}:
+            raise ValueError("fail_mode must be 'open' or 'closed'")
+        self._primary = primary
+        self._fallback = fallback
+        self.fail_mode = fail_mode
+        self._threshold = max(1, failure_threshold)
+        self._cooldown = max(0.0, cooldown_seconds)
+        self._clock = clock
+        self._failures = 0
+        self._degraded = degraded
+        self._retry_at = clock() + cooldown_seconds if degraded else 0.0
+        self._lock = threading.Lock()
+
+    @property
+    def backend(self) -> str:
+        """Backend actually serving requests right now, not the configured one."""
+        if self.is_degraded:
+            return "memory" if self.fail_mode == "open" else "unavailable"
+        return self._primary.backend
+
+    # -- state ------------------------------------------------------------- #
+
+    def degraded_reasons(self) -> list[str]:
+        with self._lock:
+            if not self._degraded:
+                return []
+            return ["dedupe_fallback_memory"] if self.fail_mode == "open" else ["dedupe_unavailable"]
+
+    @property
+    def is_degraded(self) -> bool:
+        with self._lock:
+            return self._degraded
+
+    def _record_success(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self._degraded = False
+
+    def _record_failure(self, exc: BaseException) -> None:
+        with self._lock:
+            self._failures += 1
+            if self._failures >= self._threshold:
+                self._degraded = True
+                self._retry_at = self._clock() + self._cooldown
+        logger.warning("dedupe_backend_failure mode=%s error=%s", self.fail_mode, exc)
+
+    def _should_skip_primary(self) -> bool:
+        with self._lock:
+            return self._degraded and self._clock() < self._retry_at
+
+    def _run(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        if not self._should_skip_primary():
+            try:
+                result = getattr(self._primary, method)(*args, **kwargs)
+            except Exception as exc:  # noqa: BLE001 - boundary of a dependency
+                self._record_failure(exc)
+            else:
+                self._record_success()
+                return result
+        if self.fail_mode == "closed":
+            raise StoreUnavailable(f"dedupe backend unavailable during {method}")
+        return getattr(self._fallback, method)(*args, **kwargs)
+
+    # -- DedupeStore surface ---------------------------------------------- #
+
+    def claim(self, key: str, lease_seconds: int) -> bool:
+        return bool(self._run("claim", key, lease_seconds))
+
+    def get_json(self, key: str) -> dict[str, Any] | None:
+        return self._run("get_json", key)
+
+    def set_json(self, key: str, value: dict[str, Any], ttl_seconds: int) -> None:
+        self._run("set_json", key, value, ttl_seconds)
+
+    def delete(self, key: str) -> None:
+        self._run("delete", key)
+
+    def ping(self) -> bool:
+        try:
+            return bool(self._primary.ping())
+        except Exception:  # noqa: BLE001 - a health probe must never raise
+            return False
+
+    def close(self) -> None:
+        for store in (self._primary, self._fallback):
+            with contextlib.suppress(Exception):
+                store.close()
+
+
+def make_store(
+    url: str | None,
+    *,
+    allow_memory: bool = True,
+    fail_mode: str = "open",
+    memory_max_entries: int = 10_000,
+    client: Any | None = None,
+) -> DedupeStore:
+    """Build the dedupe store, wrapping Redis in the resilient layer.
+
+    ``client`` exists so tests can inject ``fakeredis`` and exercise the real
+    atomicity path without a server.
+    """
+    memory = InMemoryDedupeStore(max_entries=memory_max_entries)
+    if not url and client is None:
         if not allow_memory:
-            raise RuntimeError("REDIS_URL is required (in-memory dedupe is disabled)")
+            raise StoreUnavailable("REDIS_URL is required (in-memory dedupe is disabled)")
         logger.warning("REDIS_URL not set - using in-memory dedupe (single process only)")
-        return InMemoryDedupeStore()
-    store = RedisDedupeStore(url)
-    if store.ping():
-        return store
-    if not allow_memory:
-        raise RuntimeError("Redis is unreachable and in-memory fallback is disabled")
-    logger.warning("Redis unreachable at %s - using in-memory dedupe", url)
-    return InMemoryDedupeStore()
+        return memory
+
+    primary = RedisDedupeStore(url, client=client)
+    reachable = primary.ping()
+    if not reachable:
+        if not allow_memory:
+            raise StoreUnavailable("Redis is unreachable and in-memory fallback is disabled")
+        logger.warning("Redis unreachable at %s - serving with in-memory dedupe", url)
+    return ResilientDedupeStore(
+        primary,
+        memory,
+        fail_mode=fail_mode,
+        degraded=not reachable,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -285,14 +472,30 @@ class RouteDecision:
 
 @dataclass
 class DedupeDecision:
-    duplicate: bool
+    """Result of the two-phase claim (ADR-0001).
+
+    ``status`` is the authoritative signal; ``duplicate`` remains as a
+    convenience for callers that only care whether they own the work.
+    """
+
+    status: ClaimStatus
     key: str
     cached: dict[str, Any] | None = None
+    retry_after_seconds: int = 1
+    backend: str = "memory"
+    degraded: list[str] = field(default_factory=list)
+
+    @property
+    def duplicate(self) -> bool:
+        return self.status is not ClaimStatus.CLAIMED
 
 
 @dataclass
 class PrefilterConfig:
     ttl_seconds: int = DEFAULT_TTL_SECONDS
+    """How long a completed result is served from cache (replay-after-expiry is a re-process)."""
+    lease_seconds: int = DEFAULT_LEASE_SECONDS
+    """How long one worker owns an event before another may take over (must exceed p99 LLM latency)."""
     min_score: float = 2.0
     """Absolute confidence floor for a deterministic decision."""
     min_margin: float = 1.0
@@ -514,15 +717,59 @@ class Prefilter:
 
     # -- idempotency ------------------------------------------------------- #
 
+    @staticmethod
+    def _result_key(key: str) -> str:
+        return f"{key}:result"
+
+    def _degraded(self) -> list[str]:
+        reason_getter = getattr(self.store, "degraded_reasons", None)
+        return list(reason_getter()) if callable(reason_getter) else []
+
     def claim(self, event: TriageEvent) -> DedupeDecision:
+        """Two-phase claim: cached result first, then an atomic lease.
+
+        Ordering matters. The result check is the fast path (a completed event);
+        the lease is what makes concurrent duplicates collapse to one worker.
+        Re-checking the result after a failed lease closes the window where the
+        previous owner finishes between our lookup and our claim attempt.
+        """
         key = idempotency_key(event)
-        claimed = self.store.claim(key, self.config.ttl_seconds)
-        if claimed:
-            return DedupeDecision(duplicate=False, key=key)
-        return DedupeDecision(duplicate=True, key=key, cached=self.store.get_json(f"{key}:result"))
+        result_key = self._result_key(key)
+
+        def decide(status: ClaimStatus, **extra: Any) -> DedupeDecision:
+            # Read backend state *after* the operation: a claim that just failed
+            # over to memory must report the degradation it caused (ADR-0002).
+            return DedupeDecision(
+                status=status,
+                key=key,
+                backend=self.store.backend,
+                degraded=self._degraded(),
+                **extra,
+            )
+
+        cached = self.store.get_json(result_key)
+        if cached is not None:
+            return decide(ClaimStatus.COMPLETED, cached=cached)
+
+        if self.store.claim(key, self.config.lease_seconds):
+            return decide(ClaimStatus.CLAIMED)
+
+        cached = self.store.get_json(result_key)
+        if cached is not None:
+            return decide(ClaimStatus.COMPLETED, cached=cached)
+        return decide(
+            ClaimStatus.IN_FLIGHT,
+            retry_after_seconds=max(1, self.config.lease_seconds // 4),
+        )
 
     def remember(self, key: str, response: dict[str, Any]) -> None:
-        self.store.set_json(f"{key}:result", response, self.config.ttl_seconds)
+        """Persist the result for the full dedupe window, then drop the lease."""
+        self.store.set_json(self._result_key(key), response, self.config.ttl_seconds)
+        self.release(key)
+
+    def release(self, key: str) -> None:
+        """Give up ownership so a retry can proceed immediately after a failure."""
+        self.store.delete(key)
 
     # -- routing ----------------------------------------------------------- #
 

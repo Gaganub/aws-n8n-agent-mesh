@@ -12,11 +12,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from src.dlq import DeadLetterQueue, RetryPolicy, run_with_retries
-from src.prefilter import DedupeDecision, Prefilter
+from src.dlq import DeadLetterQueue, RetryPolicy, classify_error, run_with_retries
+from src.prefilter import ClaimStatus, DedupeDecision, Prefilter
 from src.router import LLMConfigError, LLMRouter, RouterOutcome
 from src.schemas import (
     Category,
+    LLMOutputError,
     Priority,
     Route,
     TriageAction,
@@ -34,18 +35,22 @@ __all__ = ["DuplicateInFlight", "PipelineError", "TriagePipeline", "TriageTeleme
 class PipelineError(RuntimeError):
     """A stage failed terminally; the event was dead-lettered."""
 
-    def __init__(self, message: str, *, stage: str, attempts: int = 1) -> None:
+    def __init__(
+        self, message: str, *, stage: str, attempts: int = 1, reason: str | None = None
+    ) -> None:
         super().__init__(message)
         self.stage = stage
         self.attempts = attempts
+        self.reason = reason
 
 
 class DuplicateInFlight(RuntimeError):
-    """A duplicate arrived while the original request is still being processed."""
+    """A duplicate arrived while another worker holds a live lease (ADR-0001)."""
 
-    def __init__(self, key: str) -> None:
+    def __init__(self, key: str, retry_after_seconds: int = 1) -> None:
         super().__init__(f"duplicate {key} is still in flight")
         self.key = key
+        self.retry_after_seconds = max(1, retry_after_seconds)
 
 
 @dataclass
@@ -66,6 +71,9 @@ class TriageTelemetry:
     rule_hits: list[str] = field(default_factory=list)
     rule_scores: dict[str, float] = field(default_factory=dict)
     raw_output: str = ""
+    trace_id: str | None = None
+    degraded: list[str] = field(default_factory=list)
+    backend: str = "memory"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +90,9 @@ class TriageTelemetry:
             "repaired": self.repaired,
             "rule_hits": self.rule_hits,
             "rule_scores": self.rule_scores,
+            "trace_id": self.trace_id,
+            "degraded": self.degraded,
+            "backend": self.backend,
         }
 
 
@@ -123,30 +134,63 @@ class TriagePipeline:
         self.prefilter = prefilter
         self.router = router
         self.dlq = dlq or DeadLetterQueue("data/dlq.jsonl")
-        self.retry_policy = retry_policy or RetryPolicy(max_attempts=3, base_delay=0.05, max_delay=0.5)
+        # Schema failures are retried once inside the router; the pipeline does
+        # not stack another full retry cycle on top of that (ADR-0003).
+        self.retry_policy = retry_policy or RetryPolicy(
+            max_attempts=3, base_delay=0.05, max_delay=0.5, give_up_on=(LLMOutputError,)
+        )
 
     # -- public API -------------------------------------------------------- #
 
-    def triage(self, event: TriageEvent) -> tuple[TriageResponse, TriageTelemetry]:
+    def triage(
+        self, event: TriageEvent, *, trace_id: str | None = None
+    ) -> tuple[TriageResponse, TriageTelemetry]:
         started = time.perf_counter()
-        telemetry = TriageTelemetry()
+        telemetry = TriageTelemetry(trace_id=trace_id)
 
         claim: DedupeDecision = self.prefilter.claim(event)
-        if claim.duplicate:
+        telemetry.backend = claim.backend
+        telemetry.degraded = list(claim.degraded)
+
+        if claim.status is ClaimStatus.COMPLETED and claim.cached is not None:
             telemetry.prefilter_ms = (time.perf_counter() - started) * 1000
-            if claim.cached is None:
-                raise DuplicateInFlight(claim.key)
-            cached = claim.cached
             telemetry.route = Route.CACHE
             telemetry.total_ms = (time.perf_counter() - started) * 1000
-            response = TriageResponse.model_validate({**cached, "duplicate": True, "route": Route.CACHE})
+            cached = {
+                **claim.cached,
+                "duplicate": True,
+                "route": Route.CACHE,
+                "trace_id": trace_id,
+                "degraded": list(claim.degraded),
+            }
+            response = TriageResponse.model_validate(cached)
+            self._log(event, response, telemetry)
             return response, telemetry
 
+        if claim.status is ClaimStatus.IN_FLIGHT:
+            telemetry.prefilter_ms = (time.perf_counter() - started) * 1000
+            telemetry.total_ms = (time.perf_counter() - started) * 1000
+            raise DuplicateInFlight(claim.key, claim.retry_after_seconds)
+
+        # We own the event. Every exit path must either store a result or drop
+        # the lease: a crashed worker must not park the event until TTL expiry.
+        try:
+            return self._process_claimed(event, claim, telemetry, started)
+        except BaseException:
+            self._release(claim)
+            raise
+
+    def _process_claimed(
+        self,
+        event: TriageEvent,
+        claim: DedupeDecision,
+        telemetry: TriageTelemetry,
+        started: float,
+    ) -> tuple[TriageResponse, TriageTelemetry]:
         decision = self.prefilter.route(event)
         telemetry.rule_hits = [hit.name for hit in decision.matched]
         telemetry.rule_scores = decision.scores
-        prefilter_elapsed = (time.perf_counter() - started) * 1000
-        telemetry.prefilter_ms = prefilter_elapsed
+        telemetry.prefilter_ms = (time.perf_counter() - started) * 1000
 
         if decision.resolved:
             result = rule_result(decision, self.prefilter)
@@ -157,7 +201,7 @@ class TriagePipeline:
             self._log(event, response, telemetry)
             return response, telemetry
 
-        # Abstained: hand off to the model with bounded retries.
+        # Abstained: hand off to the model with classified, bounded retries.
         if not getattr(self.router, "configured", True):
             raise LLMConfigError(
                 "no LLM provider configured: set GEMINI_API_KEY or OPENAI_API_KEY, "
@@ -173,14 +217,22 @@ class TriagePipeline:
                 stage="llm",
                 event_id=event.event_id,
                 source=str(event.source),
+                trace_id=telemetry.trace_id,
                 payload_digest=claim.key.rsplit(":", 1)[-1],
                 payload=event.model_dump(mode="json"),
                 sleep=None,  # the router already backs off per provider attempt
             )
+        except LLMConfigError:
+            raise
         except Exception as exc:  # noqa: BLE001 - translated for the API layer
             telemetry.router_ms = (time.perf_counter() - router_started) * 1000
             telemetry.total_ms = (time.perf_counter() - started) * 1000
-            raise PipelineError(str(exc), stage="llm", attempts=self.retry_policy.max_attempts) from exc
+            raise PipelineError(
+                str(exc),
+                stage="llm",
+                attempts=self.retry_policy.max_attempts,
+                reason=classify_error(exc),
+            ) from exc
 
         telemetry.router_ms = outcome.latency_ms
         telemetry.route = Route.LLM
@@ -222,6 +274,8 @@ class TriagePipeline:
             latency_ms=round(telemetry.total_ms, 3),
             idempotency_key=claim.key,
             result=result,
+            trace_id=telemetry.trace_id,
+            degraded=list(telemetry.degraded),
         )
 
     def _remember(self, claim: DedupeDecision, response: TriageResponse) -> None:
@@ -229,6 +283,12 @@ class TriagePipeline:
             self.prefilter.remember(claim.key, response.model_dump(mode="json"))
         except Exception as exc:  # pragma: no cover - cache write must not fail the request
             logger.warning("failed to cache triage result: %s", exc)
+
+    def _release(self, claim: DedupeDecision) -> None:
+        try:
+            self.prefilter.release(claim.key)
+        except Exception as exc:  # pragma: no cover - release must never mask the real error
+            logger.warning("failed to release lease %s: %s", claim.key, exc)
 
     @staticmethod
     def _log(event: TriageEvent, response: TriageResponse, telemetry: TriageTelemetry) -> None:
