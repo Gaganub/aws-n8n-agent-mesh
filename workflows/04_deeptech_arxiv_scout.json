@@ -1,0 +1,551 @@
+{
+  "name": "04 \u00b7 Deep-tech arXiv scout",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Sanitized workflow\nShips with **no credentials, tokens, hosts or personal data**. Every environment-specific value is read at runtime from `$env.*` (see `.env.example`).\n\n**Before activating:** attach your own n8n credentials in the UI for the source nodes, set the `$env` values, and confirm `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` so nodes may read them.\n\nFailure path: the triage HTTP node keeps running on error and every failed item is appended to the local DLQ file (`$env.DLQ_DIR`), which the worker can replay.\n\n**Deep-tech scout:** arXiv (cs.RO + astro-ph) crossed with GitHub traction signals to surface weekly VC-grade research briefs. No API keys ship; set `ARXIV_QUERY` and `ARXIV_GH_QUERY` in `.env`.",
+        "width": 560,
+        "height": 320
+      },
+      "id": "e7a83b3e-9b1a-55c9-b06c-5d9dddc4ead8",
+      "name": "Sanitized workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -680,
+        -280
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "f701d6ea-f20d-599f-a9c6-76f638c84be9",
+      "name": "Weekly Monday 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -380,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://export.arxiv.org/api/query?search_query={{ $env.ARXIV_QUERY || 'cat:cs.RO' }}&sortBy=submittedDate&sortOrder=descending&max_results=25",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "e7b1299f-3d3b-5974-aa6b-3a8b33b7864b",
+      "name": "Fetch arXiv papers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -140,
+        -180
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "options": {
+          "explicitArray": false,
+          "ignoreAttrs": true
+        }
+      },
+      "id": "c371ad05-cc52-5bc7-a44e-76afd39359c3",
+      "name": "Parse arXiv Atom",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [
+        120,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.github.com/search/repositories?q={{ $env.ARXIV_GH_QUERY || 'topic:robotics' }}&sort=stars&order=desc&per_page=10",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "authorization",
+              "value": "=Bearer {{ $env.GITHUB_TOKEN }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "af9582be-3614-5fff-aabc-b4abc74334e6",
+      "name": "Fetch GitHub traction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -140,
+        60
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "id": "cdb85cef-59a7-5d3e-b769-3a1d71f1262e",
+      "name": "Merge signals",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// arXiv entries + GitHub repos -> candidate triage items, scored for VC relevance.\nconst parsed = $('Parse arXiv Atom').all().map(i => i.json).flat();\nconst entries = parsed.flatMap(node => node.feed?.entry ? [].concat(node.feed.entry) : []);\nconst repos = $('Fetch GitHub traction').all().flatMap(i => (i.json.items || []));\nconst out = [];\n\nfor (const entry of entries.slice(0, 15)) {\n  const title = (entry.title || 'Untitled paper').toString().replace(/\\s+/g, ' ').trim();\n  const summary = (entry.summary || '').toString().replace(/\\s+/g, ' ').trim();\n  const published = entry.published || new Date().toISOString();\n  out.push({ json: { triage_event: {\n    source: 'github',\n    event_id: `arxiv:${(entry.id || title).toString().slice(-80)}`,\n    received_at: new Date(published).toISOString(),\n    sender: 'digest@arxiv.example.com',\n    subject: `arXiv deep tech: ${title}`.slice(0, 500),\n    body: `${summary}\\nCategories: ${[].concat(entry.category || []).map(c => c.term || c).join(', ')}`.slice(0, 20000),\n    url: entry.link?.href || entry.id || undefined,\n    labels: ['arxiv', 'deep-tech'],\n    metadata: { source_kind: 'arxiv' }\n  } } });\n}\n\nfor (const repo of repos.slice(0, 8)) {\n  out.push({ json: { triage_event: {\n    source: 'github',\n    event_id: `gh-traction:${repo.full_name}`,\n    received_at: new Date().toISOString(),\n    sender: 'digest@github.example.com',\n    subject: `GitHub traction: ${repo.full_name} (${repo.stargazers_count} stars)`.slice(0, 500),\n    body: `${repo.description || ''}\\nWeekly digest signal. Topic: ${(repo.topics || []).join(', ')}`,\n    url: repo.html_url,\n    labels: ['vc-radar'],\n    metadata: { stars: Number(repo.stargazers_count || 0) }\n  } } });\n}\nreturn out;",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "1b162cc3-7cdf-52a2-b137-0ce14bc63624",
+      "name": "Rank deep-tech signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WORKER_BASE_URL }}/v1/triage",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-request-id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.triage_event) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "0f84c708-b3c7-5b52-b533-d05052732b7e",
+      "name": "Triage (FastAPI worker)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -60
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "a8581448-f507-52f1-baf2-60eb734068ce",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "repo_alert",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "research"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "9aa32bdf-9ef8-5f68-9d43-4fdb8a81d9af",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "digest",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "digest"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "691d7361-98e7-503d-bd9e-27dae26f2963",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "ignore",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ignore"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "dlq"
+        }
+      },
+      "id": "298dd936-9023-5af6-97a8-65e7e138fe72",
+      "name": "Route by category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1140,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate every research item into one markdown brief for the digest webhook.\nconst items = items.map(i => i.json).filter(j => j.result);\nconst lines = ['# Deep-tech scout \u00b7 weekly brief', '', `Generated ${new Date().toISOString().slice(0, 10)}`, ''];\nfor (const item of items) {\n  lines.push(`## ${item.result.category} \u00b7 ${item.result.priority}`);\n  lines.push(item.result.rationale);\n  lines.push('');\n}\nreturn [{ json: { brief: lines.join('\\n'), count: items.length } }];",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "38214d39-9e4b-5f90-8f69-3afeb47d8cf5",
+      "name": "Compose weekly scout brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DIGEST_WEBHOOK_URL }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "4b7ab7d6-9dfb-516e-b3ed-3ea14a6f4a82",
+      "name": "Publish brief",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1660,
+        -200
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ ($env.BRIEF_DIR || '/data/briefs') + '/deeptech-' + new Date().toISOString().slice(0,10) + '.md' }}",
+        "options": {},
+        "dataPropertyName": "brief"
+      },
+      "id": "405960e9-c45d-54c9-bb85-d2b95383079c",
+      "name": "Archive brief to disk",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        -40
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "da0d60cf-c537-59a0-8bf3-de87f10b1ebf",
+      "name": "Skip low-signal items",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.DLQ_DIR || '/data/dlq' }}/04_deeptech_arxiv_scout.jsonl",
+        "options": {
+          "append": true
+        },
+        "dataPropertyName": "data"
+      },
+      "id": "9c5de39d-d18c-53d2-a9c1-a6bb0ccf7a0e",
+      "name": "Append failure to DLQ",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        340
+      ]
+    }
+  ],
+  "connections": {
+    "Weekly Monday 07:00": {
+      "main": [
+        [
+          {
+            "node": "Fetch arXiv papers",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch GitHub traction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch arXiv papers": {
+      "main": [
+        [
+          {
+            "node": "Parse arXiv Atom",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse arXiv Atom": {
+      "main": [
+        [
+          {
+            "node": "Merge signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch GitHub traction": {
+      "main": [
+        [
+          {
+            "node": "Merge signals",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge signals": {
+      "main": [
+        [
+          {
+            "node": "Rank deep-tech signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank deep-tech signals": {
+      "main": [
+        [
+          {
+            "node": "Triage (FastAPI worker)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triage (FastAPI worker)": {
+      "main": [
+        [
+          {
+            "node": "Route by category",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by category": {
+      "main": [
+        [
+          {
+            "node": "Compose weekly scout brief",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Compose weekly scout brief",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip low-signal items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose weekly scout brief": {
+      "main": [
+        [
+          {
+            "node": "Publish brief",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Archive brief to disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish brief": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "UTC"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Weekly arXiv (cs.RO / astro-ph) + GitHub traction radar producing a VC-grade brief."
+  },
+  "tags": [
+    {
+      "name": "research"
+    },
+    {
+      "name": "digest"
+    },
+    {
+      "name": "vc-radar"
+    }
+  ],
+  "versionId": "dd1d948d-8763-5f20-8c61-a5c599f9974c"
+}

@@ -1,0 +1,119 @@
+# Self-hosted n8n + Redis + FastAPI worker.
+#
+#   cp .env.example .env       # optional: every service has safe defaults
+#   docker compose up -d
+#   docker compose --profile import run --rm n8n-import   # load the 4 workflows
+#
+# Nothing here embeds a credential. Compose reads .env automatically for ${VAR}
+# interpolation, and every variable falls back to a local-safe default so a bare
+# `docker compose up` boots without an env file.
+
+name: aws-n8n-agent-mesh
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis_data:/data
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      REDIS_URL: redis://redis:6379/0
+      ALLOW_MEMORY_FALLBACK: ${ALLOW_MEMORY_FALLBACK:-true}
+      IDEMPOTENCY_TTL_SECONDS: ${IDEMPOTENCY_TTL_SECONDS:-604800}
+      LLM_MODE: ${LLM_MODE:-replay}
+      ALLOW_REPLAY_FALLBACK: ${ALLOW_REPLAY_FALLBACK:-true}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.0-flash}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      LLM_MAX_ATTEMPTS: ${LLM_MAX_ATTEMPTS:-2}
+      LLM_RETRY_ATTEMPTS: ${LLM_RETRY_ATTEMPTS:-3}
+      DLQ_PATH: /data/dlq.jsonl
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:1.74.1
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      # Generate a real key for anything beyond local use: openssl rand -hex 32
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-local-dev-only-replace-me}
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: ${N8N_BLOCK_ENV_ACCESS_IN_NODE:-false}
+      N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:-false}
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-Asia/Kolkata}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5678/}
+      # Consumed by the workflow JSON via $env.*
+      WORKER_BASE_URL: ${WORKER_BASE_URL:-http://worker:8000}
+      DLQ_DIR: ${DLQ_DIR:-/data/dlq}
+      BRIEF_DIR: ${BRIEF_DIR:-/data/briefs}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-https://alerts.example.com/hooks/ops}
+      CALENDAR_WEBHOOK_URL: ${CALENDAR_WEBHOOK_URL:-https://calendar.example.com/hooks/holds}
+      ENG_WEBHOOK_URL: ${ENG_WEBHOOK_URL:-https://chat.example.com/hooks/engineering}
+      DIGEST_WEBHOOK_URL: ${DIGEST_WEBHOOK_URL:-https://digest.example.com/hooks/weekly}
+      LUMA_API_KEY: ${LUMA_API_KEY:-}
+      LUMA_API_BASE: ${LUMA_API_BASE:-https://api.lu.ma/public/v1}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_REPO: ${GITHUB_REPO:-acme-labs/rocket-sim}
+      ARXIV_QUERY: ${ARXIV_QUERY:-cat:cs.RO+OR+cat:astro-ph.IM}
+      ARXIV_GH_QUERY: ${ARXIV_GH_QUERY:-topic:robotics+OR+topic:humanoid}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+      - ./data:/data
+    depends_on:
+      worker:
+        condition: service_healthy
+
+  # One-shot importer: loads the sanitized workflow JSONs into a fresh n8n.
+  # Kept behind a profile so the default `up` never blocks on it.
+  n8n-import:
+    image: docker.n8n.io/n8nio/n8n:1.74.1
+    profiles: ["import"]
+    entrypoint: ["n8n", "import:workflow", "--separate", "--input=/workflows"]
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-local-dev-only-replace-me}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+    depends_on:
+      n8n:
+        condition: service_started
+    restart: "no"
+
+volumes:
+  redis_data:
+  n8n_data:

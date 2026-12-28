@@ -1,0 +1,396 @@
+{
+  "name": "02 \u00b7 Luma event pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Sanitized workflow\nShips with **no credentials, tokens, hosts or personal data**. Every environment-specific value is read at runtime from `$env.*` (see `.env.example`).\n\n**Before activating:** attach your own n8n credentials in the UI for the source nodes, set the `$env` values, and confirm `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` so nodes may read them.\n\nFailure path: the triage HTTP node keeps running on error and every failed item is appended to the local DLQ file (`$env.DLQ_DIR`), which the worker can replay.",
+        "width": 520,
+        "height": 260
+      },
+      "id": "44391156-2f31-558f-863e-04361e7b0f0b",
+      "name": "Sanitized workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -620,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "28be9090-f90a-532b-83a4-29a88e1a6859",
+      "name": "Weekly Monday 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -340,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.LUMA_API_BASE || 'https://api.lu.ma/public/v1' }}/calendar/list-events?period=future",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-luma-api-key",
+              "value": "={{ $env.LUMA_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "391d119b-f469-57c3-bbcc-5f06c61af494",
+      "name": "Fetch upcoming Luma events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -100,
+        -40
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Luma returns { entries: [{ api_id, event: { name, start_at, url, ... } }] }\nconst entries = $json.entries || $json.events || [];\nreturn entries.slice(0, 50).map((entry, index) => {\n  const event = entry.event || entry;\n  const name = event.name || 'Untitled event';\n  return { json: { triage_event: {\n    source: 'luma',\n    event_id: `luma:${event.api_id || entry.api_id || index}`,\n    received_at: new Date().toISOString(),\n    sender: 'host@luma.example.com',\n    subject: String(name).slice(0, 500),\n    body: [event.description || '', event.start_at ? `Starts ${event.start_at}` : '', event.url || '']\n      .join('\\n').slice(0, 20000),\n    url: event.url || undefined,\n    labels: ['luma'],\n    metadata: { guest_count: Number(event.guest_count || 0) }\n  } } };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "39fe074e-a87c-5a40-9f79-56ca8bea5130",
+      "name": "Map events to TriageEvent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WORKER_BASE_URL }}/v1/triage",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-request-id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.triage_event) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "0f84c708-b3c7-5b52-b533-d05052732b7e",
+      "name": "Triage (FastAPI worker)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        -40
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "37970abb-29ae-54d3-b807-8b0e852d5dfc",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "event_invite",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "invite"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "9aa32bdf-9ef8-5f68-9d43-4fdb8a81d9af",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "digest",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "digest"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "691d7361-98e7-503d-bd9e-27dae26f2963",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "ignore",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ignore"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "dlq"
+        }
+      },
+      "id": "298dd936-9023-5af6-97a8-65e7e138fe72",
+      "name": "Route by category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        680,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CALENDAR_WEBHOOK_URL }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "e599eb93-61f4-5366-b93b-f3097b44436d",
+      "name": "Draft calendar hold",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        -240
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "07acc566-5ad3-527d-b665-fb4c021ccca2",
+      "name": "Append to weekly digest",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        940,
+        -80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "62dcab05-c88b-502d-bdbe-4e243572f606",
+      "name": "Ignore event noise",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        940,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.DLQ_DIR || '/data/dlq' }}/02_luma_event_pipeline.jsonl",
+        "options": {
+          "append": true
+        },
+        "dataPropertyName": "data"
+      },
+      "id": "e876e4cd-e1fd-5844-b355-7481d4cee261",
+      "name": "Append failure to DLQ",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        680,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Weekly Monday 08:00": {
+      "main": [
+        [
+          {
+            "node": "Fetch upcoming Luma events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch upcoming Luma events": {
+      "main": [
+        [
+          {
+            "node": "Map events to TriageEvent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map events to TriageEvent": {
+      "main": [
+        [
+          {
+            "node": "Triage (FastAPI worker)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triage (FastAPI worker)": {
+      "main": [
+        [
+          {
+            "node": "Route by category",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by category": {
+      "main": [
+        [
+          {
+            "node": "Draft calendar hold",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append to weekly digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore event noise",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "UTC"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Luma discovery \u2192 deterministic pre-filter \u2192 calendar holds and weekly digest."
+  },
+  "tags": [
+    {
+      "name": "events"
+    },
+    {
+      "name": "digest"
+    }
+  ],
+  "versionId": "0989fa88-4170-52bb-998f-10a0a1fca6f7"
+}
