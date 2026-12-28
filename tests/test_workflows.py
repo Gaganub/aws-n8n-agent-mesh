@@ -17,7 +17,11 @@ TRIGGER_TYPES = {
     "n8n-nodes-base.webhook",
     "n8n-nodes-base.githubTrigger",
     "n8n-nodes-base.emailReadImap",
+    # The mesh's own error handler is triggered by n8n, not by a schedule/mailbox.
+    "n8n-nodes-base.errorTrigger",
 }
+
+ERROR_HANDLER = WORKFLOW_DIR / "05_error_handler.json"
 
 
 def load(path: Path) -> dict[str, Any]:
@@ -65,6 +69,8 @@ def test_workflow_has_a_trigger(path: Path) -> None:
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
 def test_workflow_calls_the_worker(path: Path) -> None:
+    if path.name == ERROR_HANDLER.name:
+        pytest.skip("the error handler reports failures instead of triaging mail")
     data = load(path)
     triage_nodes = [
         node
@@ -83,6 +89,21 @@ def test_failures_are_dead_lettered(path: Path) -> None:
     data = load(path)
     names = {node["name"] for node in data["nodes"]}
     assert "Append failure to DLQ" in names
+    if path.name == ERROR_HANDLER.name:
+        # No triage node: every terminal branch must still reach the DLQ.
+        sources = [src for src, spec in data["connections"].items() if spec["main"]]
+        for source in sources:
+            targets = [c["node"] for output in data["connections"][source]["main"] for c in output]
+            assert targets, f"{source} has an empty output"
+        reachable = {
+            c["node"]
+            for spec in data["connections"].values()
+            for output in spec["main"]
+            for c in output
+        }
+        assert "Append failure to DLQ" in reachable
+        assert "Post to ops alert webhook" in reachable
+        return
     triage = next(
         node for node in data["nodes"] if "/v1/triage" in str(node.get("parameters", {}).get("url", ""))
     )
@@ -108,6 +129,33 @@ def test_sanitisation_note_is_present(path: Path) -> None:
     content = " ".join(node["parameters"]["content"] for node in stickies)
     assert "no credentials" in content.lower()
     assert "$env" in content
+
+
+def test_error_handler_redacts_before_it_reports() -> None:
+    """The handler sees raw execution data, so redaction must precede every egress."""
+    data = load(ERROR_HANDLER)
+    nodes = {node["name"]: node for node in data["nodes"]}
+    code = nodes["Redact and summarise"]["parameters"]["jsCode"]
+    for pattern in ("[REDACTED]", "[email]", "[id]"):
+        assert pattern in code, f"redaction is missing {pattern}"
+    assert ".slice(0, 800)" in code, "error text must be truncated"
+    # Order matters: alert and DLQ hang off the redacting node, never off the trigger.
+    downstream = {
+        c["node"]
+        for output in data["connections"]["Redact and summarise"]["main"]
+        for c in output
+    }
+    assert {"Alert webhook configured?", "Append failure to DLQ"} <= downstream
+    trigger_targets = {
+        c["node"] for output in data["connections"]["On workflow error"]["main"] for c in output
+    }
+    assert trigger_targets == {"Redact and summarise"}, "the trigger must go through redaction first"
+    # No webhook configured must be a silent success, not a second failure.
+    if_node = nodes["Alert webhook configured?"]
+    assert if_node["type"] == "n8n-nodes-base.if"
+    else_branch = data["connections"]["Alert webhook configured?"]["main"][1]
+    assert [c["node"] for c in else_branch] == ["Append failure to DLQ"]
+    assert nodes["Post to ops alert webhook"].get("onError") == "continueErrorOutput"
 
 
 def test_multi_inbox_routes_every_category() -> None:
