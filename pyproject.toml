@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aws-n8n-agent-mesh"
+version = "1.0.0"
+description = "Deterministic pre-filter + strict-schema LLM triage mesh for n8n workflows"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "aws-n8n-agent-mesh contributors" }]
+keywords = ["n8n", "triage", "pydantic", "fastapi", "llm-router", "redis"]
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Framework :: FastAPI",
+    "Operating System :: POSIX :: Linux",
+    "Typing :: Typed",
+]
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.30,<1.0",
+    "pydantic>=2.9,<3.0",
+    "httpx>=0.27,<1.0",
+    "redis>=5.0,<7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "ruff>=0.6",
+    "matplotlib>=3.8",
+]
+charts = ["matplotlib>=3.8"]
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Make the checkout importable without an install step, so `pytest` and
+# `python -m pytest` behave identically in CI and on a developer machine.
+pythonpath = ["."]
+addopts = "-q --strict-markers --strict-config"
+markers = [
+    "slow: generates chart artefacts",
+    "integration: exercises the FastAPI surface via TestClient",
+]
+filterwarnings = ["error::DeprecationWarning:src.*"]
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+
+[tool.coverage.report]
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "raise NotImplementedError"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [".venv", "docs/assets"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
+ignore = [
+    "E501",  # long lines are tolerated in prompts, docstrings and chart labels
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+"eval/*" = ["B007"]
+
+[tool.ruff.format]
+quote-style = "double"

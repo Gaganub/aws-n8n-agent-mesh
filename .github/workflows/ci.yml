@@ -1,0 +1,138 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  lint-and-test:
+    name: lint + pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Pytest (with coverage gate)
+        run: pytest --cov=src --cov-report=term-missing --cov-fail-under=85
+
+      - name: Validate workflow JSON is credential-free and well-formed
+        run: pytest tests/test_workflows.py tests/test_sanitization.py -q
+
+  eval:
+    name: eval harness + charts
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .
+
+      - name: Run deterministic evaluation (no API keys required)
+        run: python eval/run_eval.py --mode replay --min-accuracy 0.90
+
+      - name: Render charts
+        run: python eval/generate_charts.py
+
+      - name: Show headline metrics
+        run: |
+          python - <<'PY'
+          import json
+          r = json.load(open("eval/results.json"))
+          print(f"accuracy={r['accuracy']:.1%} macro_f1={r['macro_f1']:.3f}")
+          print(f"rule_share={r['routing']['rule_share']:.0%} dedupe={r['routing']['dedupe_hits']}/{r['routing']['dedupe_expected']}")
+          print(f"prefilter_p50_ms={r['latency_ms']['prefilter']['p50']}")
+          print(f"savings_pct={r['costs']['savings_pct']}")
+          assert r["accuracy"] >= 0.90
+          assert r["schema"]["probe"]["correct"] is True
+          PY
+
+      - name: Upload eval artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-artefacts
+          path: |
+            eval/results.json
+            docs/assets/*.png
+          retention-days: 14
+
+  docker:
+    name: compose + image build
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate compose file (no .env present)
+        run: docker compose config --quiet
+
+      - name: Build worker image
+        run: docker build -t aws-n8n-agent-mesh-worker:ci .
+
+      - name: Boot the stack and probe the worker
+        run: |
+          docker compose up -d redis worker
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health > /tmp/health.json; then break; fi
+            sleep 2
+          done
+          cat /tmp/health.json
+          python -c "import json; d=json.load(open('/tmp/health.json')); assert d['status'] in {'ok','degraded'}, d"
+          curl -fsS -X POST http://localhost:8000/v1/triage \
+            -H 'content-type: application/json' \
+            -d '{"source":"zoho","event_id":"ci-smoke-1","sender":"ci@example.com","subject":"[SEV1] production is down","body":"Incident opened, rollback ready.","received_at":"2026-01-01T00:00:00Z"}'
+
+      - name: Boot the full stack including n8n
+        run: |
+          docker compose up -d
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:5678/healthz; then break; fi
+            sleep 3
+          done
+          docker compose ps
+          curl -fsS http://localhost:5678/healthz
+          docker compose logs --tail=20 n8n
+          docker compose down -v

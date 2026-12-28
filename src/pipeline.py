@@ -1,0 +1,249 @@
+"""The triage pipeline: dedupe -> deterministic gate -> LLM -> validated response.
+
+Shared by the HTTP worker and the offline eval harness so the benchmark measures
+the same code path that serves production traffic. Kept free of FastAPI imports
+so it can be exercised without a server.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from src.dlq import DeadLetterQueue, RetryPolicy, run_with_retries
+from src.prefilter import DedupeDecision, Prefilter
+from src.router import LLMConfigError, LLMRouter, RouterOutcome
+from src.schemas import (
+    Category,
+    Priority,
+    Route,
+    TriageAction,
+    TriageEvent,
+    TriageResponse,
+    TriageResult,
+    default_actions,
+)
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["DuplicateInFlight", "PipelineError", "TriagePipeline", "TriageTelemetry"]
+
+
+class PipelineError(RuntimeError):
+    """A stage failed terminally; the event was dead-lettered."""
+
+    def __init__(self, message: str, *, stage: str, attempts: int = 1) -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.attempts = attempts
+
+
+class DuplicateInFlight(RuntimeError):
+    """A duplicate arrived while the original request is still being processed."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"duplicate {key} is still in flight")
+        self.key = key
+
+
+@dataclass
+class TriageTelemetry:
+    """Per-request numbers. Emitted as log fields and aggregated by the eval."""
+
+    prefilter_ms: float = 0.0
+    router_ms: float = 0.0
+    total_ms: float = 0.0
+    route: Route = Route.RULE
+    provider: str = "prefilter"
+    model: str = "rules"
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    attempts: int = 1
+    repaired: bool = False
+    rule_hits: list[str] = field(default_factory=list)
+    rule_scores: dict[str, float] = field(default_factory=dict)
+    raw_output: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "prefilter_ms": round(self.prefilter_ms, 3),
+            "router_ms": round(self.router_ms, 3),
+            "total_ms": round(self.total_ms, 3),
+            "route": self.route.value,
+            "provider": self.provider,
+            "model": self.model,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cost_usd": self.cost_usd,
+            "attempts": self.attempts,
+            "repaired": self.repaired,
+            "rule_hits": self.rule_hits,
+            "rule_scores": self.rule_scores,
+        }
+
+
+def rule_result(decision, prefilter: Prefilter) -> TriageResult:
+    """Materialise a deterministic decision into the output contract.
+
+    The rationale names the rules that fired so an operator can audit *why* an
+    event was never sent to a model.
+    """
+    assert decision.category is not None
+    fired = [hit.name for hit in decision.matched if hit.category is decision.category]
+    rationale = (
+        f"Deterministic pre-filter matched {', '.join(fired)} "
+        f"({decision.confidence:.0%} confidence, ${0.0:.2f} model cost)."
+    )
+    if not fired:  # defensive: a resolved decision always has at least one hit
+        rationale = "Deterministic pre-filter matched an allowlisted source pattern."
+    actions: list[TriageAction] = default_actions(decision.category)
+    return TriageResult(
+        category=decision.category,
+        priority=decision.priority,
+        confidence=max(0.6, decision.confidence),
+        rationale=rationale[:600],
+        actions=actions,
+    )
+
+
+class TriagePipeline:
+    """Deduplicate, route, classify, cache."""
+
+    def __init__(
+        self,
+        prefilter: Prefilter,
+        router: LLMRouter,
+        *,
+        dlq: DeadLetterQueue | None = None,
+        retry_policy: RetryPolicy | None = None,
+    ) -> None:
+        self.prefilter = prefilter
+        self.router = router
+        self.dlq = dlq or DeadLetterQueue("data/dlq.jsonl")
+        self.retry_policy = retry_policy or RetryPolicy(max_attempts=3, base_delay=0.05, max_delay=0.5)
+
+    # -- public API -------------------------------------------------------- #
+
+    def triage(self, event: TriageEvent) -> tuple[TriageResponse, TriageTelemetry]:
+        started = time.perf_counter()
+        telemetry = TriageTelemetry()
+
+        claim: DedupeDecision = self.prefilter.claim(event)
+        if claim.duplicate:
+            telemetry.prefilter_ms = (time.perf_counter() - started) * 1000
+            if claim.cached is None:
+                raise DuplicateInFlight(claim.key)
+            cached = claim.cached
+            telemetry.route = Route.CACHE
+            telemetry.total_ms = (time.perf_counter() - started) * 1000
+            response = TriageResponse.model_validate({**cached, "duplicate": True, "route": Route.CACHE})
+            return response, telemetry
+
+        decision = self.prefilter.route(event)
+        telemetry.rule_hits = [hit.name for hit in decision.matched]
+        telemetry.rule_scores = decision.scores
+        prefilter_elapsed = (time.perf_counter() - started) * 1000
+        telemetry.prefilter_ms = prefilter_elapsed
+
+        if decision.resolved:
+            result = rule_result(decision, self.prefilter)
+            telemetry.route = Route.RULE
+            telemetry.total_ms = (time.perf_counter() - started) * 1000
+            response = self._respond(event, result, Route.RULE, "prefilter", "rules", claim, telemetry)
+            self._remember(claim, response)
+            self._log(event, response, telemetry)
+            return response, telemetry
+
+        # Abstained: hand off to the model with bounded retries.
+        if not getattr(self.router, "configured", True):
+            raise LLMConfigError(
+                "no LLM provider configured: set GEMINI_API_KEY or OPENAI_API_KEY, "
+                "or run with LLM_MODE=replay"
+            )
+        redacted_text = self.prefilter.prepare_text(event)
+        router_started = time.perf_counter()
+        try:
+            outcome: RouterOutcome = run_with_retries(
+                lambda: self.router.triage(event, redacted_text=redacted_text),
+                policy=self.retry_policy,
+                dlq=self.dlq,
+                stage="llm",
+                event_id=event.event_id,
+                source=str(event.source),
+                payload_digest=claim.key.rsplit(":", 1)[-1],
+                payload=event.model_dump(mode="json"),
+                sleep=None,  # the router already backs off per provider attempt
+            )
+        except Exception as exc:  # noqa: BLE001 - translated for the API layer
+            telemetry.router_ms = (time.perf_counter() - router_started) * 1000
+            telemetry.total_ms = (time.perf_counter() - started) * 1000
+            raise PipelineError(str(exc), stage="llm", attempts=self.retry_policy.max_attempts) from exc
+
+        telemetry.router_ms = outcome.latency_ms
+        telemetry.route = Route.LLM
+        telemetry.provider = outcome.provider
+        telemetry.model = outcome.model
+        telemetry.input_tokens = outcome.input_tokens
+        telemetry.output_tokens = outcome.output_tokens
+        telemetry.cost_usd = outcome.cost_usd
+        telemetry.attempts = outcome.attempts
+        telemetry.repaired = outcome.repaired
+        telemetry.raw_output = outcome.raw
+        telemetry.total_ms = (time.perf_counter() - started) * 1000
+
+        response = self._respond(
+            event, outcome.result, Route.LLM, outcome.provider, outcome.model, claim, telemetry
+        )
+        self._remember(claim, response)
+        self._log(event, response, telemetry)
+        return response, telemetry
+
+    # -- internals --------------------------------------------------------- #
+
+    def _respond(
+        self,
+        event: TriageEvent,
+        result: TriageResult,
+        route: Route,
+        provider: str,
+        model: str,
+        claim: DedupeDecision,
+        telemetry: TriageTelemetry,
+    ) -> TriageResponse:
+        return TriageResponse(
+            event_id=event.event_id,
+            source=event.source,
+            duplicate=False,
+            route=route,
+            provider=provider,
+            latency_ms=round(telemetry.total_ms, 3),
+            idempotency_key=claim.key,
+            result=result,
+        )
+
+    def _remember(self, claim: DedupeDecision, response: TriageResponse) -> None:
+        try:
+            self.prefilter.remember(claim.key, response.model_dump(mode="json"))
+        except Exception as exc:  # pragma: no cover - cache write must not fail the request
+            logger.warning("failed to cache triage result: %s", exc)
+
+    @staticmethod
+    def _log(event: TriageEvent, response: TriageResponse, telemetry: TriageTelemetry) -> None:
+        logger.info(
+            "triage event_id=%s source=%s category=%s route=%s provider=%s latency_ms=%.2f cost_usd=%.8f",
+            event.event_id,
+            event.source,
+            response.result.category,
+            response.route,
+            response.provider,
+            telemetry.total_ms,
+            telemetry.cost_usd,
+        )
+
+
+def category_priority(result: TriageResult) -> tuple[Category, Priority]:
+    """Small helper for tests and callers that unpack results."""
+    return result.category, result.priority

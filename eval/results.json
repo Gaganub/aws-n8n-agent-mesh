@@ -1,0 +1,1016 @@
+{
+  "generated_at": "2026-12-28T21:07:11+00:00",
+  "mode": "replay",
+  "latency_profile": "simulated (lognormal, p50=620ms, p95=1450ms, seed=1337)",
+  "fixtures": {
+    "count": 30,
+    "sources": {
+      "github": 6,
+      "icloud": 6,
+      "luma": 6,
+      "outlook": 6,
+      "zoho": 6
+    },
+    "categories": {
+      "digest": 5,
+      "event_invite": 6,
+      "ignore": 7,
+      "repo_alert": 5,
+      "urgent_action": 7
+    }
+  },
+  "accuracy": 0.9667,
+  "correct": 29,
+  "macro_f1": 0.9692,
+  "schema": {
+    "valid_rate": 1.0,
+    "repaired_count": 0,
+    "probe": {
+      "probes": 11,
+      "accepted": 6,
+      "repaired": 4,
+      "rejected": 5,
+      "expected_accept": 6,
+      "correct": true,
+      "valid_rate": 0.5455,
+      "details": [
+        {
+          "probe": "fenced_json",
+          "expected_accept": true,
+          "accepted": true,
+          "repaired": false
+        },
+        {
+          "probe": "prose_prefix",
+          "expected_accept": true,
+          "accepted": true,
+          "repaired": false
+        },
+        {
+          "probe": "category_alias",
+          "expected_accept": true,
+          "accepted": true,
+          "repaired": true
+        },
+        {
+          "probe": "percent_confidence",
+          "expected_accept": true,
+          "accepted": true,
+          "repaired": true
+        },
+        {
+          "probe": "string_actions",
+          "expected_accept": true,
+          "accepted": true,
+          "repaired": true
+        },
+        {
+          "probe": "extra_keys",
+          "expected_accept": true,
+          "accepted": true,
+          "repaired": true
+        },
+        {
+          "probe": "truncated_json",
+          "expected_accept": false,
+          "accepted": false,
+          "error": "LLMOutputError"
+        },
+        {
+          "probe": "unknown_enum",
+          "expected_accept": false,
+          "accepted": false,
+          "error": "LLMOutputError"
+        },
+        {
+          "probe": "missing_rationale",
+          "expected_accept": false,
+          "accepted": false,
+          "error": "LLMOutputError"
+        },
+        {
+          "probe": "contradictory_actions",
+          "expected_accept": false,
+          "accepted": false,
+          "error": "LLMOutputError"
+        },
+        {
+          "probe": "too_short_rationale",
+          "expected_accept": false,
+          "accepted": false,
+          "error": "LLMOutputError"
+        }
+      ]
+    }
+  },
+  "routing": {
+    "rule": 18,
+    "llm": 12,
+    "rule_share": 0.6,
+    "dedupe_hits": 30,
+    "dedupe_expected": 30
+  },
+  "latency_ms": {
+    "prefilter": {
+      "p50": 0.161,
+      "p95": 1.204,
+      "mean": 0.293,
+      "max": 2.422,
+      "n": 30
+    },
+    "llm": {
+      "p50": 812.77,
+      "p95": 1366.247,
+      "mean": 941.436,
+      "max": 3002.704,
+      "n": 12
+    },
+    "total": {
+      "p50": 0.34,
+      "p95": 1367.235,
+      "mean": 377.142,
+      "max": 3003.492,
+      "n": 30
+    },
+    "rule_path": {
+      "p50": 0.195,
+      "p95": 1.243,
+      "mean": 0.4,
+      "max": 2.461,
+      "n": 18
+    },
+    "llm_path": {
+      "p50": 813.592,
+      "p95": 1367.235,
+      "mean": 942.255,
+      "max": 3003.492,
+      "n": 12
+    }
+  },
+  "tokens": {
+    "input": 5763,
+    "output": 972,
+    "per_event": 224.5
+  },
+  "costs": {
+    "pricing": {
+      "provider": "gemini",
+      "model": "gemini-2.0-flash",
+      "usd_per_1k_input": 0.0001,
+      "usd_per_1k_output": 0.0004,
+      "token_estimate": "~4 chars per token (measured usage when a live provider reports it)"
+    },
+    "gated": {
+      "events": 30,
+      "rule_routed": 18,
+      "llm_routed": 12,
+      "input_tokens": 5763,
+      "output_tokens": 972,
+      "cost_usd": 0.000965,
+      "cost_per_event_usd": 3.217e-05
+    },
+    "baseline": {
+      "events": 30,
+      "input_tokens": 14574,
+      "output_tokens": 2430,
+      "cost_usd": 0.002429,
+      "cost_per_event_usd": 8.098e-05
+    },
+    "monthly_events": 12000,
+    "monthly_gated_usd": 0.39,
+    "monthly_baseline_usd": 0.97,
+    "monthly_savings_usd": 0.59,
+    "savings_pct": 60.27,
+    "mean_output_tokens": 81,
+    "per_event": [
+      {
+        "id": "zoho-sev1-payments",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "zoho-invoice-past-due",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "zoho-newsletter-weekly",
+        "route": "llm",
+        "input_tokens": 490,
+        "output_tokens": 77
+      },
+      {
+        "id": "zoho-marketing-blast",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "zoho-contract-expiry",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "zoho-invite-roundtable",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "outlook-sev2-analytics",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "outlook-security-access",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "outlook-platform-digest",
+        "route": "llm",
+        "input_tokens": 496,
+        "output_tokens": 78
+      },
+      {
+        "id": "outlook-calendar-accepted",
+        "route": "llm",
+        "input_tokens": 478,
+        "output_tokens": 79
+      },
+      {
+        "id": "outlook-webinar-followup",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "outlook-vendor-sync",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "icloud-auth-outage",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "icloud-invoice-overdue",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "icloud-promo-annual",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "icloud-robotics-weekly",
+        "route": "llm",
+        "input_tokens": 485,
+        "output_tokens": 77
+      },
+      {
+        "id": "icloud-do-not-reply",
+        "route": "llm",
+        "input_tokens": 476,
+        "output_tokens": 79
+      },
+      {
+        "id": "icloud-rsvp-declined",
+        "route": "llm",
+        "input_tokens": 454,
+        "output_tokens": 79
+      },
+      {
+        "id": "luma-robotics-meetup",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "luma-ai-breakfast",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "luma-vc-panel",
+        "route": "llm",
+        "input_tokens": 473,
+        "output_tokens": 89
+      },
+      {
+        "id": "luma-humanoid-summit",
+        "route": "llm",
+        "input_tokens": 487,
+        "output_tokens": 88
+      },
+      {
+        "id": "luma-event-digest",
+        "route": "llm",
+        "input_tokens": 471,
+        "output_tokens": 77
+      },
+      {
+        "id": "luma-event-cancelled",
+        "route": "llm",
+        "input_tokens": 473,
+        "output_tokens": 88
+      },
+      {
+        "id": "github-pr-review",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "github-ci-failure",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "github-dependabot-cve",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "github-release-published",
+        "route": "llm",
+        "input_tokens": 487,
+        "output_tokens": 84
+      },
+      {
+        "id": "github-merge-conflict",
+        "route": "rule",
+        "input_tokens": 0,
+        "output_tokens": 0
+      },
+      {
+        "id": "github-repo-digest",
+        "route": "llm",
+        "input_tokens": 493,
+        "output_tokens": 77
+      }
+    ]
+  },
+  "confusion": {
+    "labels": [
+      "urgent_action",
+      "event_invite",
+      "repo_alert",
+      "digest",
+      "ignore"
+    ],
+    "matrix": [
+      [
+        7,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        6,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        5,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        5,
+        0
+      ],
+      [
+        0,
+        1,
+        0,
+        0,
+        6
+      ]
+    ]
+  },
+  "per_class": {
+    "urgent_action": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 7
+    },
+    "event_invite": {
+      "precision": 0.8571,
+      "recall": 1.0,
+      "f1": 0.9231,
+      "support": 6
+    },
+    "repo_alert": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 5
+    },
+    "digest": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 5
+    },
+    "ignore": {
+      "precision": 1.0,
+      "recall": 0.8571,
+      "f1": 0.9231,
+      "support": 7
+    }
+  },
+  "per_source": {
+    "zoho": {
+      "count": 6,
+      "correct": 6,
+      "accuracy": 1.0
+    },
+    "outlook": {
+      "count": 6,
+      "correct": 6,
+      "accuracy": 1.0
+    },
+    "icloud": {
+      "count": 6,
+      "correct": 6,
+      "accuracy": 1.0
+    },
+    "luma": {
+      "count": 6,
+      "correct": 5,
+      "accuracy": 0.8333
+    },
+    "github": {
+      "count": 6,
+      "correct": 6,
+      "accuracy": 1.0
+    }
+  },
+  "per_fixture": [
+    {
+      "fixture_id": "zoho-sev1-payments",
+      "source": "zoho",
+      "expected": "urgent_action",
+      "predicted": "urgent_action",
+      "confidence": 0.8333,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 2.422496000008323,
+      "router_ms": 0.0,
+      "total_ms": 2.460688000041955,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "critical",
+      "expected_priority": "critical",
+      "body_chars": 159
+    },
+    {
+      "fixture_id": "zoho-invoice-past-due",
+      "source": "zoho",
+      "expected": "urgent_action",
+      "predicted": "urgent_action",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.1761470000474219,
+      "router_ms": 0.0,
+      "total_ms": 0.19476800002848904,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "high",
+      "expected_priority": "high",
+      "body_chars": 129
+    },
+    {
+      "fixture_id": "zoho-newsletter-weekly",
+      "source": "zoho",
+      "expected": "digest",
+      "predicted": "digest",
+      "confidence": 0.93,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.16193800001929048,
+      "router_ms": 775.615,
+      "total_ms": 776.4427690000275,
+      "input_tokens": 490,
+      "output_tokens": 77,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 152
+    },
+    {
+      "fixture_id": "zoho-marketing-blast",
+      "source": "zoho",
+      "expected": "ignore",
+      "predicted": "ignore",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.1989720000210582,
+      "router_ms": 0.0,
+      "total_ms": 0.23033499996927276,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 88
+    },
+    {
+      "fixture_id": "zoho-contract-expiry",
+      "source": "zoho",
+      "expected": "urgent_action",
+      "predicted": "urgent_action",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.13672399995812157,
+      "router_ms": 0.0,
+      "total_ms": 0.28874899999209447,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "high",
+      "expected_priority": "high",
+      "body_chars": 132
+    },
+    {
+      "fixture_id": "zoho-invite-roundtable",
+      "source": "zoho",
+      "expected": "event_invite",
+      "predicted": "event_invite",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.13711399992644147,
+      "router_ms": 0.0,
+      "total_ms": 0.15530999996826722,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 117
+    },
+    {
+      "fixture_id": "outlook-sev2-analytics",
+      "source": "outlook",
+      "expected": "urgent_action",
+      "predicted": "urgent_action",
+      "confidence": 0.9,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.16822600002797117,
+      "router_ms": 0.0,
+      "total_ms": 0.18633400009093748,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "critical",
+      "expected_priority": "high",
+      "body_chars": 151
+    },
+    {
+      "fixture_id": "outlook-security-access",
+      "source": "outlook",
+      "expected": "urgent_action",
+      "predicted": "urgent_action",
+      "confidence": 0.8333,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.1402420000431448,
+      "router_ms": 0.0,
+      "total_ms": 0.15398400000776746,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "critical",
+      "expected_priority": "critical",
+      "body_chars": 157
+    },
+    {
+      "fixture_id": "outlook-platform-digest",
+      "source": "outlook",
+      "expected": "digest",
+      "predicted": "digest",
+      "confidence": 0.92,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.11862900009873556,
+      "router_ms": 465.581,
+      "total_ms": 466.3129420000587,
+      "input_tokens": 496,
+      "output_tokens": 78,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 141
+    },
+    {
+      "fixture_id": "outlook-calendar-accepted",
+      "source": "outlook",
+      "expected": "ignore",
+      "predicted": "ignore",
+      "confidence": 0.86,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.1552590000528653,
+      "router_ms": 380.216,
+      "total_ms": 381.0214110000061,
+      "input_tokens": 478,
+      "output_tokens": 79,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 110
+    },
+    {
+      "fixture_id": "outlook-webinar-followup",
+      "source": "outlook",
+      "expected": "ignore",
+      "predicted": "ignore",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.19011199992746697,
+      "router_ms": 0.0,
+      "total_ms": 0.24056600000221806,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 106
+    },
+    {
+      "fixture_id": "outlook-vendor-sync",
+      "source": "outlook",
+      "expected": "event_invite",
+      "predicted": "event_invite",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.122459999943203,
+      "router_ms": 0.0,
+      "total_ms": 0.1378999999133157,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 115
+    },
+    {
+      "fixture_id": "icloud-auth-outage",
+      "source": "icloud",
+      "expected": "urgent_action",
+      "predicted": "urgent_action",
+      "confidence": 0.8333,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.1555400000370355,
+      "router_ms": 0.0,
+      "total_ms": 0.17420500000753236,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "critical",
+      "expected_priority": "critical",
+      "body_chars": 133
+    },
+    {
+      "fixture_id": "icloud-invoice-overdue",
+      "source": "icloud",
+      "expected": "urgent_action",
+      "predicted": "urgent_action",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.12299200000143173,
+      "router_ms": 0.0,
+      "total_ms": 0.13812300005611178,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "high",
+      "expected_priority": "high",
+      "body_chars": 110
+    },
+    {
+      "fixture_id": "icloud-promo-annual",
+      "source": "icloud",
+      "expected": "ignore",
+      "predicted": "ignore",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.1126089999843316,
+      "router_ms": 0.0,
+      "total_ms": 0.12690000005477486,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 95
+    },
+    {
+      "fixture_id": "icloud-robotics-weekly",
+      "source": "icloud",
+      "expected": "digest",
+      "predicted": "digest",
+      "confidence": 0.8,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.11902399990049162,
+      "router_ms": 1063.236,
+      "total_ms": 1063.9007139999421,
+      "input_tokens": 485,
+      "output_tokens": 77,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 125
+    },
+    {
+      "fixture_id": "icloud-do-not-reply",
+      "source": "icloud",
+      "expected": "ignore",
+      "predicted": "ignore",
+      "confidence": 0.95,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.2113339999141317,
+      "router_ms": 3002.704,
+      "total_ms": 3003.491998999948,
+      "input_tokens": 476,
+      "output_tokens": 79,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 95
+    },
+    {
+      "fixture_id": "icloud-rsvp-declined",
+      "source": "icloud",
+      "expected": "ignore",
+      "predicted": "ignore",
+      "confidence": 0.95,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.1362000000426633,
+      "router_ms": 563.416,
+      "total_ms": 564.1994689999592,
+      "input_tokens": 454,
+      "output_tokens": 79,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 79
+    },
+    {
+      "fixture_id": "luma-robotics-meetup",
+      "source": "luma",
+      "expected": "event_invite",
+      "predicted": "event_invite",
+      "confidence": 0.8837,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.520347000019683,
+      "router_ms": 0.0,
+      "total_ms": 0.55683699997644,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 127
+    },
+    {
+      "fixture_id": "luma-ai-breakfast",
+      "source": "luma",
+      "expected": "event_invite",
+      "predicted": "event_invite",
+      "confidence": 0.8837,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.1773410000396325,
+      "router_ms": 0.0,
+      "total_ms": 0.2001620000555704,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 107
+    },
+    {
+      "fixture_id": "luma-vc-panel",
+      "source": "luma",
+      "expected": "event_invite",
+      "predicted": "event_invite",
+      "confidence": 0.95,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.10972000006859162,
+      "router_ms": 812.77,
+      "total_ms": 813.5917970000719,
+      "input_tokens": 473,
+      "output_tokens": 89,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 124
+    },
+    {
+      "fixture_id": "luma-humanoid-summit",
+      "source": "luma",
+      "expected": "event_invite",
+      "predicted": "event_invite",
+      "confidence": 0.95,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.2559999999220963,
+      "router_ms": 403.443,
+      "total_ms": 404.44394899998315,
+      "input_tokens": 487,
+      "output_tokens": 88,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 132
+    },
+    {
+      "fixture_id": "luma-event-digest",
+      "source": "luma",
+      "expected": "digest",
+      "predicted": "digest",
+      "confidence": 0.86,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.27544100009890826,
+      "router_ms": 1366.247,
+      "total_ms": 1367.2350710000956,
+      "input_tokens": 471,
+      "output_tokens": 77,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 108
+    },
+    {
+      "fixture_id": "luma-event-cancelled",
+      "source": "luma",
+      "expected": "ignore",
+      "predicted": "event_invite",
+      "confidence": 0.95,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.3097119999893039,
+      "router_ms": 1281.343,
+      "total_ms": 1282.405348999987,
+      "input_tokens": 473,
+      "output_tokens": 88,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 86
+    },
+    {
+      "fixture_id": "github-pr-review",
+      "source": "github",
+      "expected": "repo_alert",
+      "predicted": "repo_alert",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 1.2040290000641107,
+      "router_ms": 0.0,
+      "total_ms": 1.2431810000634869,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 126
+    },
+    {
+      "fixture_id": "github-ci-failure",
+      "source": "github",
+      "expected": "repo_alert",
+      "predicted": "repo_alert",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.19763199998124037,
+      "router_ms": 0.0,
+      "total_ms": 0.21961100003409229,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 106
+    },
+    {
+      "fixture_id": "github-dependabot-cve",
+      "source": "github",
+      "expected": "repo_alert",
+      "predicted": "repo_alert",
+      "confidence": 0.8148,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.13925400003245159,
+      "router_ms": 0.0,
+      "total_ms": 0.153112000020883,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "high",
+      "expected_priority": "high",
+      "body_chars": 133
+    },
+    {
+      "fixture_id": "github-release-published",
+      "source": "github",
+      "expected": "repo_alert",
+      "predicted": "repo_alert",
+      "confidence": 0.91,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.16062099996361212,
+      "router_ms": 274.578,
+      "total_ms": 275.2214600000116,
+      "input_tokens": 487,
+      "output_tokens": 84,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 113
+    },
+    {
+      "fixture_id": "github-merge-conflict",
+      "source": "github",
+      "expected": "repo_alert",
+      "predicted": "repo_alert",
+      "confidence": 0.8,
+      "route": "rule",
+      "provider": "prefilter",
+      "prefilter_ms": 0.3055109999650085,
+      "router_ms": 0.0,
+      "total_ms": 0.33969900005104137,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "repaired": false,
+      "priority": "medium",
+      "expected_priority": "medium",
+      "body_chars": 129
+    },
+    {
+      "fixture_id": "github-repo-digest",
+      "source": "github",
+      "expected": "digest",
+      "predicted": "digest",
+      "confidence": 0.57,
+      "route": "llm",
+      "provider": "replay",
+      "prefilter_ms": 0.1500679999253407,
+      "router_ms": 908.081,
+      "total_ms": 908.7948299999198,
+      "input_tokens": 493,
+      "output_tokens": 77,
+      "repaired": false,
+      "priority": "low",
+      "expected_priority": "medium",
+      "body_chars": 126
+    }
+  ],
+  "errors": []
+}

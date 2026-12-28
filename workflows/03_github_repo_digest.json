@@ -1,0 +1,404 @@
+{
+  "name": "03 \u00b7 GitHub repo digest",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Sanitized workflow\nShips with **no credentials, tokens, hosts or personal data**. Every environment-specific value is read at runtime from `$env.*` (see `.env.example`).\n\n**Before activating:** attach your own n8n credentials in the UI for the source nodes, set the `$env` values, and confirm `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` so nodes may read them.\n\nFailure path: the triage HTTP node keeps running on error and every failed item is appended to the local DLQ file (`$env.DLQ_DIR`), which the worker can replay.",
+        "width": 520,
+        "height": 260
+      },
+      "id": "845f546a-1458-5b6a-b9fe-314a5c3e9d4b",
+      "name": "Sanitized workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -640,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                5
+              ],
+              "triggerAtHour": 16,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "a0b60ef2-bdf8-5c45-bad7-01b3ed82ff23",
+      "name": "Weekly Friday 16:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -360,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.github.com/repos/{{ $env.GITHUB_REPO }}/events?per_page=50",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "authorization",
+              "value": "=Bearer {{ $env.GITHUB_TOKEN }}"
+            },
+            {
+              "name": "x-github-api-version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "96b4f1c8-3abd-568d-8090-82bf4612d884",
+      "name": "Fetch repo activity",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -120,
+        -40
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One triage item per meaningful GitHub event; everything else is rolled into a digest item.\nconst interesting = new Set(['PullRequestEvent', 'PullRequestReviewEvent', 'ReleaseEvent', 'IssuesEvent', 'WorkflowRunEvent']);\nconst repo = $env.GITHUB_REPO || 'unknown/repo';\nconst events = Array.isArray($json) ? $json : ($json.items || []);\nconst out = [];\nfor (const event of events.slice(0, 60)) {\n  if (!interesting.has(event.type)) continue;\n  const payload = event.payload || {};\n  const subject = event.type === 'ReleaseEvent'\n    ? `Release published: ${payload.release?.tag_name || 'unknown'}`\n    : event.type === 'WorkflowRunEvent'\n      ? `Workflow run ${payload.workflow_run?.conclusion || 'completed'}`\n      : event.type === 'IssuesEvent'\n        ? `Issue ${payload.action}: #${payload.issue?.number}`\n        : `Review requested: ${repo}#${payload.pull_request?.number}`;\n  out.push({ json: { triage_event: {\n    source: 'github',\n    event_id: `github:${event.id || out.length}`,\n    received_at: new Date(event.created_at || Date.now()).toISOString(),\n    sender: 'notifications@github.example.com',\n    subject: subject.slice(0, 500),\n    body: String(payload.pull_request?.title || payload.issue?.title || payload.release?.body || '').slice(0, 20000),\n    url: payload.pull_request?.html_url || payload.issue?.html_url || undefined,\n    labels: [event.type],\n    metadata: { repo }\n  } } });\n}\n// Always emit one digest item so quiet weeks still produce a report.\nout.push({ json: { triage_event: {\n  source: 'github', event_id: `github:digest:${new Date().toISOString().slice(0, 10)}`,\n  received_at: new Date().toISOString(), sender: 'digest@github.example.com',\n  subject: `Weekly digest: ${repo}`, body: `Repository activity summary: ${events.length} events this week. Weekly digest.`,\n  labels: ['digest'], metadata: { repo }\n} } });\nreturn out;",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "498fbfb9-498a-5ec0-968a-f7ebe6c3e971",
+      "name": "Summarise PR / issue / release signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WORKER_BASE_URL }}/v1/triage",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-request-id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.triage_event) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "0f84c708-b3c7-5b52-b533-d05052732b7e",
+      "name": "Triage (FastAPI worker)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        -40
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "a8581448-f507-52f1-baf2-60eb734068ce",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "repo_alert",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "repo"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "9aa32bdf-9ef8-5f68-9d43-4fdb8a81d9af",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "digest",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "digest"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "691d7361-98e7-503d-bd9e-27dae26f2963",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "ignore",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ignore"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "dlq"
+        }
+      },
+      "id": "298dd936-9023-5af6-97a8-65e7e138fe72",
+      "name": "Route by category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        680,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ENG_WEBHOOK_URL }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "d2e0da3f-4fae-5ff7-9b07-9402961b98be",
+      "name": "Post to engineering channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        -240
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "07acc566-5ad3-527d-b665-fb4c021ccca2",
+      "name": "Append to weekly digest",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        940,
+        -80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "0361d23c-ce6c-5331-9762-a6d4199653d7",
+      "name": "Ignore",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        940,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.DLQ_DIR || '/data/dlq' }}/03_github_repo_digest.jsonl",
+        "options": {
+          "append": true
+        },
+        "dataPropertyName": "data"
+      },
+      "id": "beb4a334-5e30-5d9d-a4b0-82b2f7784e08",
+      "name": "Append failure to DLQ",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        680,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Weekly Friday 16:00": {
+      "main": [
+        [
+          {
+            "node": "Fetch repo activity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch repo activity": {
+      "main": [
+        [
+          {
+            "node": "Summarise PR / issue / release signals",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarise PR / issue / release signals": {
+      "main": [
+        [
+          {
+            "node": "Triage (FastAPI worker)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triage (FastAPI worker)": {
+      "main": [
+        [
+          {
+            "node": "Route by category",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by category": {
+      "main": [
+        [
+          {
+            "node": "Post to engineering channel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append to weekly digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "UTC"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Weekly PR/issue/release signal summary with dead-letter fallback."
+  },
+  "tags": [
+    {
+      "name": "github"
+    },
+    {
+      "name": "digest"
+    }
+  ],
+  "versionId": "f41b647c-e2a4-5023-b7a3-21c1b6cf48b0"
+}

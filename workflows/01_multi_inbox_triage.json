@@ -1,0 +1,557 @@
+{
+  "name": "01 \u00b7 Multi-inbox triage (Zoho / Outlook / iCloud)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Sanitized workflow\nShips with **no credentials, tokens, hosts or personal data**. Every environment-specific value is read at runtime from `$env.*` (see `.env.example`).\n\n**Before activating:** attach your own n8n credentials in the UI for the source nodes, set the `$env` values, and confirm `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` so nodes may read them.\n\nFailure path: the triage HTTP node keeps running on error and every failed item is appended to the local DLQ file (`$env.DLQ_DIR`), which the worker can replay.",
+        "width": 520,
+        "height": 260
+      },
+      "id": "84a6f91d-2ea1-5901-9ff7-36887c3ecc48",
+      "name": "Sanitized workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -640,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "1a74a4b5-072a-5fe0-b871-7b5d3c3aad93",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -360,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "read",
+        "options": {
+          "downloadAttachments": false
+        }
+      },
+      "id": "a34df5f6-f2d2-5a0e-bb74-4aa77e440b5c",
+      "name": "Zoho inbox (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [
+        -120,
+        -180
+      ],
+      "notes": "Attach your own IMAP credential. Nothing ships in this repo."
+    },
+    {
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "read",
+        "options": {
+          "downloadAttachments": false
+        }
+      },
+      "id": "c0f487cf-7431-5d2f-af42-0285c9f2376c",
+      "name": "Outlook inbox (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [
+        -120,
+        -40
+      ],
+      "notes": "Attach your own IMAP credential. Nothing ships in this repo."
+    },
+    {
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "read",
+        "options": {
+          "downloadAttachments": false
+        }
+      },
+      "id": "657beb70-28a3-516e-9525-da40c4ef91ee",
+      "name": "iCloud inbox (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [
+        -120,
+        100
+      ],
+      "notes": "Attach your own IMAP credential. Nothing ships in this repo."
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "options": {}
+      },
+      "id": "0ed6ede3-28d5-5dfd-851a-b3a9173c959f",
+      "name": "Merge mailboxes",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        140,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalise three different IMAP shapes into the strict TriageEvent contract.\nconst sourceMap = { zoho: 'zoho', outlook: 'outlook', icloud: 'icloud' };\nreturn items.map((item, index) => {\n  const mailbox = item.json.mailbox || item.json.source || 'zoho';\n  const source = sourceMap[mailbox] || 'zoho';\n  const from = item.json.from || item.json.sender || 'unknown@example.com';\n  const messageId = item.json.messageId || item.json.id || `${source}-${index}-${Date.now()}`;\n  const text = (item.json.text || item.json.body || '').toString().slice(0, 20000);\n  return { json: { triage_event: {\n    source,\n    event_id: `${source}:${String(messageId).slice(0, 120)}`,\n    received_at: new Date(item.json.date || Date.now()).toISOString(),\n    sender: String(from).slice(0, 320),\n    subject: String(item.json.subject || '').slice(0, 500),\n    body: text,\n    labels: [],\n    metadata: { mailbox_hint: mailbox }\n  } } };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "30535b32-7664-559e-ba58-afd50d549e91",
+      "name": "Build TriageEvent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        -40
+      ],
+      "notes": "Shapes: source, event_id, received_at (ISO-8601 + Z), sender, subject, body."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WORKER_BASE_URL }}/v1/triage",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-request-id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.triage_event) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "0f84c708-b3c7-5b52-b533-d05052732b7e",
+      "name": "Triage (FastAPI worker)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -40
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "1a3cd494-ef7b-55a0-b618-168ae6ee3efd",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "urgent_action",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "urgent"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "37970abb-29ae-54d3-b807-8b0e852d5dfc",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "event_invite",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "event"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "a8581448-f507-52f1-baf2-60eb734068ce",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "repo_alert",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "repo"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "9aa32bdf-9ef8-5f68-9d43-4fdb8a81d9af",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "digest",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "digest"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "691d7361-98e7-503d-bd9e-27dae26f2963",
+                    "leftValue": "={{ $json.result.category }}",
+                    "rightValue": "ignore",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ignore"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "dlq"
+        }
+      },
+      "id": "298dd936-9023-5af6-97a8-65e7e138fe72",
+      "name": "Route by category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        920,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ALERT_WEBHOOK_URL }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "a8d996ef-41e7-5b17-857a-e0786819cc8f",
+      "name": "Page on-call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        -300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CALENDAR_WEBHOOK_URL }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "5504fea7-5de9-52f8-9893-84ecd1045a70",
+      "name": "Create calendar hold",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        -160
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ENG_WEBHOOK_URL }}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "1c250c09-c019-567f-8e00-a2f6099ab060",
+      "name": "Notify engineering",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        -20
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "c68d28e3-ac0e-5f5a-8c57-4aa87d87406d",
+      "name": "Queue for weekly digest",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1180,
+        120
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "3c841bff-c32e-554f-8fae-09238062fcd7",
+      "name": "Archive silently",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1180,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.DLQ_DIR || '/data/dlq' }}/01_multi_inbox_triage.jsonl",
+        "options": {
+          "append": true
+        },
+        "dataPropertyName": "data"
+      },
+      "id": "c4545421-b001-53ba-951f-d6d92d449c52",
+      "name": "Append failure to DLQ",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        920,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Zoho inbox (IMAP)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zoho inbox (IMAP)": {
+      "main": [
+        [
+          {
+            "node": "Merge mailboxes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outlook inbox (IMAP)": {
+      "main": [
+        [
+          {
+            "node": "Merge mailboxes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "iCloud inbox (IMAP)": {
+      "main": [
+        [
+          {
+            "node": "Merge mailboxes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge mailboxes": {
+      "main": [
+        [
+          {
+            "node": "Build TriageEvent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build TriageEvent": {
+      "main": [
+        [
+          {
+            "node": "Triage (FastAPI worker)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triage (FastAPI worker)": {
+      "main": [
+        [
+          {
+            "node": "Route by category",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by category": {
+      "main": [
+        [
+          {
+            "node": "Page on-call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create calendar hold",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify engineering",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue for weekly digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Archive silently",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "UTC"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Unified inbox ingestion with deterministic pre-filter and dead-letter fallback."
+  },
+  "tags": [
+    {
+      "name": "triage"
+    },
+    {
+      "name": "ingestion"
+    }
+  ],
+  "versionId": "5c19d2ac-9269-5f39-ab22-5e2ad9ad0563"
+}
