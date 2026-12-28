@@ -16,7 +16,11 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
     restart: unless-stopped
     read_only: true
+    # The 7.4-alpine entrypoint drops root itself with setpriv. That requires
+    # exactly these two capabilities; with none, it dies with
+    # "setpriv: setresuid failed: Operation not permitted" and restart-loops.
     cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID"]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
