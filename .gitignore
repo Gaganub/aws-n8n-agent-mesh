@@ -18,7 +18,7 @@ coverage.xml
 htmlcov/
 
 # Local runtime state (dead-letter logs, archives)
-data/
+/data/
 *.jsonl.tmp
 
 # Charts are committed on purpose (README embeds them); results are too.
