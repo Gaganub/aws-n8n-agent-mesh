@@ -47,7 +47,18 @@ jobs:
         run: mypy src/
 
       - name: Pytest (coverage gate 90%)
-        run: pytest --cov=src --cov-report=term-missing --cov-fail-under=90
+        # tee the output so a failure can be surfaced as an annotation: job logs
+        # are not always retrievable (they live in blob storage behind a signed
+        # URL), but check-run annotations always are.
+        run: |
+          set -o pipefail
+          pytest --cov=src --cov-report=term-missing --cov-fail-under=90 --tb=short 2>&1 | tee pytest.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            failing="$(grep -E '^(FAILED|ERROR)' pytest.log | head -3 | tr '\n' '; ')"
+            echo "::error title=pytest failures::${failing:-pytest failed, see log}"
+          fi
+          exit "$status"
 
       - name: Validate workflow JSON is credential-free and well-formed
         run: pytest tests/test_workflows.py tests/test_sanitization.py
