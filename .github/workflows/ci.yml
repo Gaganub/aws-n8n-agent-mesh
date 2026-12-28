@@ -52,11 +52,12 @@ jobs:
         # URL), but check-run annotations always are.
         run: |
           set -o pipefail
-          pytest --cov=src --cov-report=term-missing --cov-fail-under=90 --tb=short 2>&1 | tee pytest.log
-          status=${PIPESTATUS[0]}
+          status=0
+          pytest --cov=src --cov-report=term-missing --cov-fail-under=90 --tb=short 2>&1 | tee pytest.log || status=$?
           if [ "$status" -ne 0 ]; then
             failing="$(grep -E '^(FAILED|ERROR)' pytest.log | head -3 | tr '\n' '; ')"
-            echo "::error title=pytest failures::${failing:-pytest failed, see log}"
+            detail="$(grep -E '^(E |assert )' pytest.log | head -6 | tr '\n' ' ')"
+            echo "::error title=pytest failures::${failing:-pytest failed} :: ${detail}"
           fi
           exit "$status"
 
