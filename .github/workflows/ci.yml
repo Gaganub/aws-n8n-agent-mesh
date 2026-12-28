@@ -119,8 +119,15 @@ jobs:
           pip install -r requirements-dev.txt
           pip install --no-deps -e .
 
-      - name: Run deterministic evaluation (no API keys required)
-        run: python eval/run_eval.py --mode replay --min-accuracy 0.90 --max-attack-success 0.0
+      - name: Verify the committed fixture corpus matches its generator
+        run: python eval/build_fixtures.py --check
+
+      - name: Run deterministic evaluation with the regression gate
+        run: |
+          python eval/run_eval.py --mode replay \
+            --min-accuracy 0.90 --max-attack-success 0.0 \
+            --baseline eval/results.json --fail-on-regression \
+            --out eval/results.json
 
       - name: Render charts
         run: python eval/generate_charts.py

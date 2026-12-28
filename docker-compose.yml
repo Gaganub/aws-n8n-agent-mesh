@@ -50,6 +50,7 @@ services:
       MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-262144}
       OPS_API_TOKEN: ${OPS_API_TOKEN:-}
       METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      WORKER_THREADS: ${WORKER_THREADS:-80}
       LLM_MODE: ${LLM_MODE:-replay}
       ALLOW_REPLAY_FALLBACK: ${ALLOW_REPLAY_FALLBACK:-true}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -148,6 +149,45 @@ services:
         condition: service_started
     restart: "no"
 
+  # Optional: `docker compose --profile observability up -d` adds Prometheus
+  # (scrapes the worker) and Grafana (pre-provisioned dashboard + datasource).
+  prometheus:
+    image: prom/prometheus:v2.53.2
+    profiles: ["observability"]
+    restart: unless-stopped
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      worker:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-dev-only-replace-me}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+
 volumes:
   redis_data:
   n8n_data:
+  prometheus_data:
+  grafana_data:

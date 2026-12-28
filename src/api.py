@@ -36,7 +36,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from src import __version__
+from src import __version__, metrics
 from src.dlq import DeadLetterEntry, DeadLetterQueue, ReasonCode, RetryPolicy
 from src.observability import TRACE_HEADER, bind_trace_id, configure_logging, resolve_trace_id
 from src.pipeline import DuplicateInFlight, PipelineError, TriagePipeline
@@ -95,6 +95,13 @@ def create_app(settings: Settings | None = None, pipeline: TriagePipeline | None
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         configure_logging(resolved.log_level)
+        # Sync handlers run in AnyIO's threadpool. Its default (40 tokens)
+        # queues requests behind blocking provider calls; the load test showed
+        # p95 1.2 s at 100 clients with the default, so the ceiling is explicit
+        # and configurable (ADR-0005).
+        import anyio.to_thread
+
+        anyio.to_thread.current_default_thread_limiter().total_tokens = max(10, resolved.worker_threads)
         if not resolved.ops_api_token:
             logger.warning("ops_endpoints_unauthenticated: set OPS_API_TOKEN outside local development")
         if pipeline is not None:
@@ -192,6 +199,12 @@ def create_app(settings: Settings | None = None, pipeline: TriagePipeline | None
         response.headers["x-process-time-ms"] = f"{(time.perf_counter() - started) * 1000:.2f}"
         return response
 
+    @application.get("/metrics", tags=["ops"], include_in_schema=False)
+    def prometheus_metrics() -> Response:
+        if not resolved.metrics_enabled:
+            return JSONResponse(status_code=404, content={"detail": {"error": "metrics_disabled"}})
+        return Response(content=metrics.render_metrics(), media_type=metrics.CONTENT_TYPE_LATEST)
+
     @application.get("/health", tags=["ops"])
     def health(request: Request) -> dict[str, Any]:
         state = request.app.state
@@ -204,6 +217,7 @@ def create_app(settings: Settings | None = None, pipeline: TriagePipeline | None
         reasons: list[str] = []
         if isinstance(store, ResilientDedupeStore):
             reasons = store.degraded_reasons()
+        metrics.set_dlq_depth(active_pipeline.dlq.size())
         return {
             "status": "ok" if redis_ok and not reasons else "degraded",
             "version": __version__,

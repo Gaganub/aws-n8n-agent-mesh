@@ -52,6 +52,7 @@ class Settings:
     idempotency_lease_seconds: int = 60
     dedupe_memory_max_entries: int = 10_000
     max_request_bytes: int = 262_144
+    worker_threads: int = 80
     ops_api_token: str | None = None
     metrics_enabled: bool = True
     llm_mode: str = "auto"
@@ -74,6 +75,7 @@ class Settings:
             idempotency_lease_seconds=_env_int(resolved, "IDEMPOTENCY_LEASE_SECONDS", 60),
             dedupe_memory_max_entries=_env_int(resolved, "DEDUPE_MEMORY_MAX_ENTRIES", 10_000),
             max_request_bytes=_env_int(resolved, "MAX_REQUEST_BYTES", 262_144),
+            worker_threads=_env_int(resolved, "WORKER_THREADS", 80),
             ops_api_token=(resolved.get("OPS_API_TOKEN", "").strip() or None),
             metrics_enabled=_env_bool(resolved, "METRICS_ENABLED", True),
             llm_mode=resolved.get("LLM_MODE", "auto").strip().lower() or "auto",

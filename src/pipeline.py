@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from src import metrics
 from src.dlq import DeadLetterQueue, RetryPolicy, classify_error, run_with_retries
 from src.prefilter import ClaimStatus, DedupeDecision, Prefilter
 from src.router import LLMConfigError, LLMRouter, RouterOutcome
@@ -153,6 +154,8 @@ class TriagePipeline:
         claim: DedupeDecision = self.prefilter.claim(event)
         telemetry.backend = claim.backend
         telemetry.degraded = list(claim.degraded)
+        metrics.record_dedupe(claim.status.value)
+        metrics.record_degraded(claim.degraded)
 
         if claim.status is ClaimStatus.COMPLETED and claim.cached is not None:
             telemetry.prefilter_ms = (time.perf_counter() - started) * 1000
@@ -166,20 +169,25 @@ class TriagePipeline:
                 "degraded": list(claim.degraded),
             }
             response = TriageResponse.model_validate(cached)
+            metrics.record_request("cache", "ok")
+            metrics.record_stage("total", telemetry.total_ms / 1000)
             self._log(event, response, telemetry)
             return response, telemetry
 
         if claim.status is ClaimStatus.IN_FLIGHT:
             telemetry.prefilter_ms = (time.perf_counter() - started) * 1000
             telemetry.total_ms = (time.perf_counter() - started) * 1000
+            metrics.record_request("none", "duplicate_in_flight")
             raise DuplicateInFlight(claim.key, claim.retry_after_seconds)
 
         # We own the event. Every exit path must either store a result or drop
         # the lease: a crashed worker must not park the event until TTL expiry.
         try:
             return self._process_claimed(event, claim, telemetry, started)
-        except BaseException:
+        except BaseException as exc:  # noqa: BLE001 - instrumentation boundary
             self._release(claim)
+            metrics.record_request("none", "error")
+            metrics.record_llm("unknown", outcome=type(exc).__name__)
             raise
 
     def _process_claimed(
@@ -205,6 +213,10 @@ class TriagePipeline:
             telemetry.total_ms = (time.perf_counter() - started) * 1000
             response = self._respond(event, result, Route.RULE, "prefilter", "rules", claim, telemetry)
             self._remember(claim, response)
+            metrics.record_request("rule", "ok")
+            metrics.record_stage("prefilter", telemetry.prefilter_ms / 1000)
+            metrics.record_stage("total", telemetry.total_ms / 1000)
+            metrics.record_injection(telemetry.injection_signals)
             self._log(event, response, telemetry)
             return response, telemetry
 
@@ -256,6 +268,18 @@ class TriagePipeline:
             event, outcome.result, Route.LLM, outcome.provider, outcome.model, claim, telemetry
         )
         self._remember(claim, response)
+        metrics.record_request("llm", "ok")
+        metrics.record_stage("prefilter", telemetry.prefilter_ms / 1000)
+        metrics.record_stage("llm", telemetry.router_ms / 1000)
+        metrics.record_stage("total", telemetry.total_ms / 1000)
+        metrics.record_llm(
+            outcome.provider,
+            outcome="ok",
+            input_tokens=telemetry.input_tokens,
+            output_tokens=telemetry.output_tokens,
+            cost_usd=telemetry.cost_usd,
+        )
+        metrics.record_injection(telemetry.injection_signals)
         self._log(event, response, telemetry)
         return response, telemetry
 
