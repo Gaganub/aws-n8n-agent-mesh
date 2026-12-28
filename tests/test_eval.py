@@ -24,14 +24,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # --------------------------------------------------------------------------- #
 
 
-def test_thirty_fixtures(fixtures_payload: list[dict[str, Any]]) -> None:
-    assert len(fixtures_payload) == 30
+def test_corpus_is_at_least_150_cases(fixtures_payload: list[dict[str, Any]]) -> None:
+    # 30 hand-written cases plus the generated stratification; see
+    # eval/build_fixtures.py for provenance and `--check` in CI for drift.
+    assert len(fixtures_payload) >= 150
 
 
 def test_fixtures_cover_every_source(fixtures_payload: list[dict[str, Any]]) -> None:
     counts = Counter(fixture["event"]["source"] for fixture in fixtures_payload)
     assert set(counts) == {source.value for source in Source}
-    assert all(count == 6 for count in counts.values()), counts
+    assert min(counts.values()) >= 25, counts
 
 
 def test_fixtures_cover_every_category(fixtures_payload: list[dict[str, Any]]) -> None:
@@ -141,7 +143,7 @@ def test_eval_cli_writes_results(tmp_path: Path) -> None:
     )
     assert code == 0
     payload = json.loads(out.read_text())
-    assert payload["fixtures"]["count"] == 30
+    assert payload["fixtures"]["count"] == len(run_eval.load_fixtures())
     assert payload["schema"]["probe"]["correct"] is True
 
 
