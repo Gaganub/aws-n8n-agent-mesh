@@ -112,7 +112,7 @@ jobs:
       - name: Build worker image
         run: docker build -t aws-n8n-agent-mesh-worker:ci .
 
-      - name: Boot the stack and probe health
+      - name: Boot the stack and probe the worker
         run: |
           docker compose up -d redis worker
           for i in $(seq 1 30); do
@@ -124,4 +124,15 @@ jobs:
           curl -fsS -X POST http://localhost:8000/v1/triage \
             -H 'content-type: application/json' \
             -d '{"source":"zoho","event_id":"ci-smoke-1","sender":"ci@example.com","subject":"[SEV1] production is down","body":"Incident opened, rollback ready.","received_at":"2026-01-01T00:00:00Z"}'
+
+      - name: Boot the full stack including n8n
+        run: |
+          docker compose up -d
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:5678/healthz; then break; fi
+            sleep 3
+          done
+          docker compose ps
+          curl -fsS http://localhost:5678/healthz
+          docker compose logs --tail=20 n8n
           docker compose down -v
