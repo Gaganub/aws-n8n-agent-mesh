@@ -26,6 +26,7 @@ Honesty rules baked in:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import statistics
@@ -505,6 +506,8 @@ def summarise(
     mode: str,
     latency_profile: str,
     errors: list[str],
+    fixtures_sha256: str = "",
+    fixtures_name: str = "",
 ) -> dict[str, Any]:
     total = len(outcomes)
     correct = sum(1 for o in outcomes if o.expected == o.predicted)
@@ -536,6 +539,10 @@ def summarise(
             "count": len(fixtures),
             "sources": dict(sorted(sources.items())),
             "categories": dict(sorted(Counter(f["expected_category"] for f in fixtures).items())),
+            # Content hash of the corpus: results are reported against a hash,
+            # not against "whatever the corpus was that day".
+            "sha256": fixtures_sha256,
+            "path": fixtures_name,
         },
         "accuracy": round(accuracy, 4),
         "correct": correct,
@@ -688,6 +695,8 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         latency_profile=profile_label,
         errors=errors,
+        fixtures_sha256=hashlib.sha256(args.fixtures.read_bytes()).hexdigest(),
+        fixtures_name=args.fixtures.name,
     )
     results["adversarial"] = adversarial
 

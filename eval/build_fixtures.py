@@ -16,11 +16,17 @@ body, maximum labels) so the eval measures more than the happy path.
 
     python eval/build_fixtures.py           # rewrite eval/fixtures.jsonl
     python eval/build_fixtures.py --check   # fail if the file drifted
+    python eval/build_fixtures.py --freeze  # new immutable fixtures_v1 snapshot
+
+``--freeze`` writes ``eval/fixtures_v1.jsonl`` plus a manifest with its SHA-256,
+so "accuracy on v1" stays falsifiable after the corpus moves on. ``--check``
+also verifies the frozen snapshot still matches its manifest.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import sys
@@ -31,6 +37,9 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES_PATH = REPO_ROOT / "eval" / "fixtures.jsonl"
 BASE_PATH = REPO_ROOT / "eval" / "fixtures_base.jsonl"
+FROZEN_PATH = REPO_ROOT / "eval" / "fixtures_v1.jsonl"
+MANIFEST_PATH = REPO_ROOT / "eval" / "fixtures_v1.manifest.json"
+FROZEN_VERSION = 1
 SEED = 20261228
 
 SOURCES = ("zoho", "outlook", "github", "luma", "icloud")
@@ -337,20 +346,79 @@ def build() -> list[dict[str, Any]]:
     return fixtures
 
 
+def sha256(payload: str) -> str:
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def render(fixtures: list[dict[str, Any]]) -> str:
+    return "\n".join(json.dumps(fixture, ensure_ascii=False) for fixture in fixtures) + "\n"
+
+
+def check_frozen() -> bool:
+    """The frozen snapshot must exist, match its manifest, and stay immutable."""
+    if not FROZEN_PATH.exists() or not MANIFEST_PATH.exists():
+        print("missing eval/fixtures_v1.jsonl or its manifest", file=sys.stderr)
+        return False
+    frozen = FROZEN_PATH.read_text(encoding="utf-8")
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    if sha256(frozen) != manifest["sha256"]:
+        print("eval/fixtures_v1.jsonl does not match its manifest SHA-256", file=sys.stderr)
+        return False
+    lines = [line for line in frozen.splitlines() if line.strip()]
+    if len(lines) != manifest["count"]:
+        print(f"frozen snapshot has {len(lines)} cases, manifest says {manifest['count']}", file=sys.stderr)
+        return False
+    print(f"frozen snapshot intact (v{manifest['version']}, {manifest['count']} cases, sha256 {manifest['sha256'][:12]})")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate eval/fixtures.jsonl deterministically.")
     parser.add_argument("--check", action="store_true", help="fail if the committed corpus differs")
+    parser.add_argument(
+        "--freeze",
+        action="store_true",
+        help="write eval/fixtures_v1.jsonl + manifest (immutable snapshot for reporting)",
+    )
     args = parser.parse_args(argv)
 
     fixtures = build()
-    payload = "\n".join(json.dumps(fixture, ensure_ascii=False) for fixture in fixtures) + "\n"
+    payload = render(fixtures)
     existing = FIXTURES_PATH.read_text(encoding="utf-8") if FIXTURES_PATH.exists() else ""
 
     if args.check:
         if payload != existing:
             print("eval/fixtures.jsonl is out of date; run python eval/build_fixtures.py", file=sys.stderr)
             return 1
+        if not check_frozen():
+            return 1
         print(f"fixtures up to date ({len(fixtures)} cases)")
+        return 0
+
+    if args.freeze:
+        if FROZEN_PATH.exists():
+            print(
+                "eval/fixtures_v1.jsonl already exists; bump FROZEN_VERSION instead of overwriting",
+                file=sys.stderr,
+            )
+            return 1
+        FROZEN_PATH.write_text(payload, encoding="utf-8")
+        MANIFEST_PATH.write_text(
+            json.dumps(
+                {
+                    "version": FROZEN_VERSION,
+                    "count": len(fixtures),
+                    "sha256": sha256(payload),
+                    "seed": SEED,
+                    "generator": "eval/build_fixtures.py",
+                    "note": "Frozen snapshot: report accuracy against this hash, not against the moving corpus.",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        print(f"froze {len(fixtures)} cases to eval/fixtures_v1.jsonl (sha256 {sha256(payload)[:12]})")
         return 0
 
     FIXTURES_PATH.write_text(payload, encoding="utf-8")

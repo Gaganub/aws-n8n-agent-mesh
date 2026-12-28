@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-28T22:05:28+00:00",
+  "generated_at": "2026-12-28T22:15:57+00:00",
   "target": "http://127.0.0.1:8000",
   "method": "locust local runner, HttpUser over real HTTP; unique event_id per request",
   "worker": {
@@ -8,7 +8,7 @@
     "version": "1.0.0"
   },
   "environment": {
-    "git_sha": "7021b65",
+    "git_sha": "cdc72e4",
     "python": "3.11.2",
     "hostname": "e2b.local",
     "cpu_count": 2,
@@ -19,64 +19,85 @@
     {
       "clients": 1,
       "duration_s": 10.0,
-      "requests": 34,
+      "requests": 33,
       "failures": 0,
-      "rps": 3.25,
+      "rps": 2.88,
       "latency_ms": {
         "p50": 4,
         "p95": 600,
-        "p99": 605.65,
-        "mean": 250.79
+        "p99": 600,
+        "mean": 276.05
       },
       "routes": {
-        "llm": 14,
-        "rule": 20
+        "rule": 18,
+        "llm": 15
       },
-      "llm_avoidance": 0.5882,
+      "llm_avoidance": 0.5455,
       "status_codes": {
-        "200": 34
+        "200": 33
       }
     },
     {
       "clients": 10,
       "duration_s": 10.0,
-      "requests": 293,
+      "requests": 290,
       "failures": 0,
-      "rps": 26.25,
+      "rps": 27.38,
       "latency_ms": {
         "p50": 600,
-        "p95": 610,
-        "p99": 627.87,
-        "mean": 307.08
+        "p95": 600,
+        "p99": 620,
+        "mean": 311.69
       },
       "routes": {
-        "rule": 145,
-        "llm": 148
+        "rule": 141,
+        "llm": 149
       },
-      "llm_avoidance": 0.4949,
+      "llm_avoidance": 0.4862,
       "status_codes": {
-        "200": 293
+        "200": 290
       }
     },
     {
       "clients": 50,
       "duration_s": 10.0,
-      "requests": 1461,
+      "requests": 1512,
       "failures": 0,
-      "rps": 133.38,
+      "rps": 139.5,
       "latency_ms": {
-        "p50": 99,
-        "p95": 620,
-        "p99": 690,
-        "mean": 304.94
+        "p50": 31,
+        "p95": 610,
+        "p99": 670,
+        "mean": 295.7
       },
       "routes": {
-        "rule": 740,
-        "llm": 721
+        "rule": 784,
+        "llm": 728
       },
-      "llm_avoidance": 0.5065,
+      "llm_avoidance": 0.5185,
       "status_codes": {
-        "200": 1461
+        "200": 1512
+      }
+    },
+    {
+      "clients": 100,
+      "duration_s": 10.0,
+      "requests": 2498,
+      "failures": 0,
+      "rps": 224.0,
+      "latency_ms": {
+        "p50": 380,
+        "p95": 840,
+        "p99": 890,
+        "mean": 362.32
+      },
+      "routes": {
+        "rule": 1256,
+        "llm": 1242
+      },
+      "llm_avoidance": 0.5028,
+      "status_codes": {
+        "200": 2498
       }
     }
   ]

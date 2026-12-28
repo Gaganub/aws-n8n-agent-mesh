@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "count": 187,
+  "sha256": "decde5d81391d1c946ab06491ed6ba0844d36cba240d0a496f7c71b48d73154f",
+  "seed": 20261228,
+  "generator": "eval/build_fixtures.py",
+  "note": "Frozen snapshot: report accuracy against this hash, not against the moving corpus."
+}

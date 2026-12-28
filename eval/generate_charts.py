@@ -435,7 +435,7 @@ def chart_load(load: dict[str, Any], out_path: Path) -> Path:
         f"REPLAY_LATENCY_MS={env.get('replay_latency_ms', '?')} to model provider latency;\n"
         f"worker threads={env.get('worker_threads', 'n/a')}, failures={sum(s['failures'] for s in scenarios)}. "
         "Avoided = share of responses answered by the rule gate or the dedupe cache rather than a model call.\n"
-        "Reproduce: start the worker, then python eval/load_test.py --clients 1,10,50 --duration 10 "
+        "Reproduce: start the worker, then python eval/load_test.py --clients 1,10,50,100 --duration 10 "
         "and python eval/generate_charts.py.",
     )
     fig.savefig(out_path, dpi=300, bbox_inches="tight", facecolor=fig.get_facecolor(), pad_inches=0.30)
