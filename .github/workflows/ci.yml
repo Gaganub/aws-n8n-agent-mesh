@@ -205,7 +205,7 @@ jobs:
       - name: Boot the stack with only .env.example copied
         run: |
           set -uo pipefail
-          fail() { echo "::error title=$1::$(printf '%s' "$2" | tr '\n' '|' | cut -c1-900)"; exit 1; }
+          fail() { echo "::error title=$1::$(printf '%s' "$2" | tr '\n' ' ' | tail -c 1400)"; exit 1; }
 
           cp .env.example .env
 
@@ -238,7 +238,7 @@ jobs:
       - name: Boot the full stack including n8n
         run: |
           set -uo pipefail
-          fail() { echo "::error title=$1::$(printf '%s' "$2" | tr '\n' '|' | cut -c1-900)"; exit 1; }
+          fail() { echo "::error title=$1::$(printf '%s' "$2" | tr '\n' ' ' | tail -c 1400)"; exit 1; }
 
           out="$(docker compose up -d 2>&1)" || fail "compose up (full stack) failed" "$out"
 
