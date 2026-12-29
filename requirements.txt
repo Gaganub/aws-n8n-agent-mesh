@@ -4,7 +4,7 @@ fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
 pydantic>=2.9,<3.0
 httpx>=0.27,<1.0
-redis>=5.0,<7.0
+redis>=5.0,<9.0
 prometheus-client>=0.20,<1.0
 # imported directly by src/api.py for the threadpool ceiling (ADR-0005);
 # it is a transitive dependency of fastapi, declared here because we use it.
