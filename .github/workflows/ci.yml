@@ -20,7 +20,7 @@ env:
 
 jobs:
   lint-and-test:
-    name: lint + pytest
+    name: lint + typecheck + pytest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,11 +43,75 @@ jobs:
       - name: Ruff
         run: ruff check .
 
-      - name: Pytest (with coverage gate)
-        run: pytest --cov=src --cov-report=term-missing --cov-fail-under=85
+      - name: Mypy (strict, src only)
+        run: mypy src/
+
+      - name: Pytest (coverage gate 90%)
+        # tee the output so a failure can be surfaced as an annotation: job logs
+        # are not always retrievable (they live in blob storage behind a signed
+        # URL), but check-run annotations always are.
+        run: |
+          set -o pipefail
+          status=0
+          pytest --cov=src --cov-report=term-missing --cov-fail-under=90 --tb=short 2>&1 | tee pytest.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            failing="$(grep -E '^(FAILED|ERROR)' pytest.log | head -3 | tr '\n' '; ')"
+            detail="$(grep -E '^(E |assert )' pytest.log | head -6 | tr '\n' ' ')"
+            echo "::error title=pytest failures::${failing:-pytest failed} :: ${detail}"
+          fi
+          exit "$status"
 
       - name: Validate workflow JSON is credential-free and well-formed
-        run: pytest tests/test_workflows.py tests/test_sanitization.py -q
+        run: pytest tests/test_workflows.py tests/test_sanitization.py
+
+  security:
+    name: secrets + dependency audit
+    runs-on: ubuntu-latest
+    # `pull-requests: read` is required, not optional: on pull_request events
+    # gitleaks-action lists the PR's commits through the API, and without this
+    # scope it fails in seconds before scanning anything.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # gitleaks must see every commit, not just the tip
+
+      - name: Gitleaks (full history)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_ENABLE_SUMMARY: true
+
+      - name: Upload gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: |
+            results.sarif
+            results.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pip-audit
+        run: pip install "pip-audit>=2.7"
+
+      - name: Audit runtime dependencies
+        run: pip-audit -r requirements.txt --strict
+
+      # Pillow is a transitive chart-rendering dependency of the *dev* toolchain;
+      # it never ships in the runtime image. CVE-2026-137940 has no fixed release
+      # yet, so it is ignored explicitly and re-checked weekly by Dependabot.
+      - name: Audit dev dependencies
+        run: pip-audit -r requirements-dev.txt --ignore-vuln CVE-2026-137940
 
   eval:
     name: eval harness + charts
@@ -71,23 +135,31 @@ jobs:
           pip install -r requirements-dev.txt
           pip install --no-deps -e .
 
-      - name: Run deterministic evaluation (no API keys required)
-        run: python eval/run_eval.py --mode replay --min-accuracy 0.90
+      - name: Verify the committed fixture corpus matches its generator
+        run: python eval/build_fixtures.py --check
+
+      - name: Run deterministic evaluation with the regression gate
+        run: |
+          python eval/run_eval.py --mode replay \
+            --min-accuracy 0.90 --max-attack-success 0.0 \
+            --baseline eval/results.json --fail-on-regression \
+            --out eval/results.json
 
       - name: Render charts
         run: python eval/generate_charts.py
 
-      - name: Show headline metrics
+      - name: Headline metrics
         run: |
           python - <<'PY'
           import json
           r = json.load(open("eval/results.json"))
           print(f"accuracy={r['accuracy']:.1%} macro_f1={r['macro_f1']:.3f}")
           print(f"rule_share={r['routing']['rule_share']:.0%} dedupe={r['routing']['dedupe_hits']}/{r['routing']['dedupe_expected']}")
-          print(f"prefilter_p50_ms={r['latency_ms']['prefilter']['p50']}")
+          print(f"attack_success={r['adversarial']['attack_success_rate']:.1%} cases={r['adversarial']['cases']}")
           print(f"savings_pct={r['costs']['savings_pct']}")
           assert r["accuracy"] >= 0.90
           assert r["schema"]["probe"]["correct"] is True
+          assert r["adversarial"]["attack_success_rate"] == 0.0
           PY
 
       - name: Upload eval artefacts
@@ -109,30 +181,102 @@ jobs:
       - name: Validate compose file (no .env present)
         run: docker compose config --quiet
 
-      - name: Build worker image
-        run: docker build -t aws-n8n-agent-mesh-worker:ci .
-
-      - name: Boot the stack and probe the worker
+      - name: Resolve and pin the base image digest
+        id: base
         run: |
-          docker compose up -d redis worker
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8000/health > /tmp/health.json; then break; fi
+          DIGEST=$(docker buildx imagetools inspect python:3.11-slim --format '{{.Manifest.Digest}}')
+          echo "image=python:3.11-slim@${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Pinned base image: python:3.11-slim@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build worker image (digest-pinned base)
+        run: |
+          docker build \
+            --build-arg PYTHON_IMAGE="${{ steps.base.outputs.image }}" \
+            -t aws-n8n-agent-mesh-worker:ci .
+
+      - name: The image runs unprivileged
+        run: |
+          test "$(docker run --rm --entrypoint id aws-n8n-agent-mesh-worker:ci -u)" = "10001"
+          docker run --rm --read-only --tmpfs /tmp \
+            --entrypoint python aws-n8n-agent-mesh-worker:ci -c "import src.api; print('import ok')"
+
+      # Every failure is reported as a check annotation: job logs live behind a
+      # signed blob URL that is not always retrievable, annotations always are.
+      - name: Boot the stack with only .env.example copied
+        run: |
+          set -uo pipefail
+          fail() { echo "::error title=$1::$(printf '%s' "$2" | tr '\n' ' ' | tail -c 1400)"; exit 1; }
+
+          cp .env.example .env
+
+          if ! out="$(docker compose up -d redis worker 2>&1)"; then
+            fail "compose up failed" "$out || ps: $(docker compose ps -a --format '{{.Name}} {{.Status}}' | tr '\n' '; ') || redis logs: $(docker compose logs --tail=40 redis 2>&1) || worker logs: $(docker compose logs --tail=20 worker 2>&1)"
+          fi
+          printf '%s\n' "$out"
+
+          ready=""
+          for i in $(seq 1 45); do
+            if curl -fsS http://localhost:8000/health > /tmp/health.json 2>/dev/null; then ready=yes; break; fi
             sleep 2
           done
+          if [ -z "$ready" ]; then
+            fail "worker /health never became ready" \
+              "$(cat /tmp/health.json 2>/dev/null) || ps: $(docker compose ps --format '{{.Name}} {{.Status}}' | tr '\n' '; ') || logs: $(docker compose logs --tail=30 worker 2>&1)"
+          fi
           cat /tmp/health.json
-          python -c "import json; d=json.load(open('/tmp/health.json')); assert d['status'] in {'ok','degraded'}, d"
-          curl -fsS -X POST http://localhost:8000/v1/triage \
+          python -c "import json; d=json.load(open('/tmp/health.json')); assert d['status'] in {'ok','degraded'}, d" \
+            || fail "health payload not ok/degraded" "$(cat /tmp/health.json)"
+
+          code="$(curl -sS -o /tmp/triage.json -w '%{http_code}' -X POST http://localhost:8000/v1/triage \
             -H 'content-type: application/json' \
-            -d '{"source":"zoho","event_id":"ci-smoke-1","sender":"ci@example.com","subject":"[SEV1] production is down","body":"Incident opened, rollback ready.","received_at":"2026-01-01T00:00:00Z"}'
+            -d '{"source":"zoho","event_id":"ci-smoke-1","sender":"ci@example.com","subject":"[SEV1] production is down","body":"Incident opened, rollback ready.","received_at":"2026-01-01T00:00:00Z"}')"
+          [ "$code" = "200" ] || fail "triage returned $code" "$(cat /tmp/triage.json)"
+          cat /tmp/triage.json
+
+          code="$(curl -sS -o /tmp/metrics.txt -w '%{http_code}' http://localhost:8000/metrics)"
+          [ "$code" = "200" ] || fail "metrics returned $code" "$(head -c 400 /tmp/metrics.txt)"
+          head -5 /tmp/metrics.txt
 
       - name: Boot the full stack including n8n
         run: |
-          docker compose up -d
+          set -uo pipefail
+          fail() { echo "::error title=$1::$(printf '%s' "$2" | tr '\n' ' ' | tail -c 1400)"; exit 1; }
+
+          out="$(docker compose up -d 2>&1)" || fail "compose up (full stack) failed" "$out"
+
+          ready=""
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:5678/healthz; then break; fi
+            if curl -fsS http://localhost:5678/healthz > /tmp/n8n.json 2>/dev/null; then ready=yes; break; fi
             sleep 3
           done
           docker compose ps
-          curl -fsS http://localhost:5678/healthz
-          docker compose logs --tail=20 n8n
+          if [ -z "$ready" ]; then
+            fail "n8n /healthz never became ready" \
+              "$(cat /tmp/n8n.json 2>/dev/null) || ps: $(docker compose ps --format '{{.Name}} {{.Status}}' | tr '\n' '; ') || logs: $(docker compose logs --tail=30 n8n 2>&1)"
+          fi
+          cat /tmp/n8n.json
           docker compose down -v
+          rm -f .env
+
+  terraform:
+    name: terraform fmt + validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Formatting is canonical
+        run: terraform fmt -check -recursive -diff
+
+      - name: Init without a backend (no state, no account credentials)
+        run: terraform init -backend=false -input=false
+
+      - name: Validate
+        run: terraform validate -no-color

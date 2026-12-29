@@ -1,0 +1,230 @@
+{
+  "name": "05 · Error handler",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Sanitized workflow\nShips with **no credentials, tokens, hosts or personal data**. Every environment-specific value is read at runtime from `$env.*` (see `.env.example`).\n\nThis is the mesh's own error handler: set it as the **Error Workflow** in each production workflow's settings. On failure it redacts the execution payload (keys, tokens, e-mail addresses, long IDs), posts a one-line alert when `$env.OPS_ALERT_WEBHOOK_URL` is set, and appends the redacted record to the local DLQ (`$env.DLQ_DIR`) for replay.",
+        "width": 540,
+        "height": 320
+      },
+      "id": "1878c258-4f0a-5f28-8450-ede8ddbd8114",
+      "name": "Sanitized workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -680,
+        -320
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "5998ffa0-9647-569e-8bec-2c873812f4c7",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Redact before anything leaves the mesh. The error payload can contain headers,\n// mail bodies and query strings, so treat every field as untrusted.\nconst execution = $json.execution || $json;\nconst workflow = $json.workflow || {};\nconst error = ($json.error || $json).message || JSON.stringify($json.error || {});\n\nconst SECRET = /(sk-[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|Bearer\\s+[A-Za-z0-9._-]{8,}|api[_-]?key[\"'=: ]+[A-Za-z0-9._-]{6,})/gi;\nconst EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g;\nconst LONG_ID = /\\b[A-Za-z0-9_-]{32,}\\b/g;\n\nconst scrub = (value) => String(value ?? '')\n  .replace(SECRET, '[REDACTED]')\n  .replace(EMAIL, '[email]')\n  .replace(LONG_ID, '[id]')\n  .slice(0, 800);\n\nconst summary = {\n  workflow: scrub(workflow.name || 'unknown workflow'),\n  execution_id: scrub(execution.id || 'unknown'),\n  failed_at: scrub($json.execution?.startedAt || new Date().toISOString()),\n  failing_node: scrub($json.execution?.lastNodeExecuted || 'unknown'),\n  error: scrub(error),\n  alert: `n8n failure in \"${scrub(workflow.name || 'unknown workflow')}\" at node `\n    + `\"${scrub($json.execution?.lastNodeExecuted || 'unknown')}\": ${scrub(error)}`,\n};\n\nreturn [{ json: summary }];"
+      },
+      "id": "4caeb79c-a22e-5865-a0a7-a69aaf5e3458",
+      "name": "Redact and summarise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1b8a01d3-3890-561a-bf73-c650c4ac124d",
+              "leftValue": "={{ $env.OPS_ALERT_WEBHOOK_URL }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a30b1df-be60-5f75-be57-9fef0469a5ef",
+      "name": "Alert webhook configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        60,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OPS_ALERT_WEBHOOK_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.alert, workflow: $json.workflow, execution_id: $json.execution_id, failing_node: $json.failing_node, error: $json.error }) }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "d371ed57-e34a-5f54-9fa8-1b881cbd1cd3",
+      "name": "Post to ops alert webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        320,
+        -220
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "c3b3ed3f-048f-5397-a984-c3c56ef0caa9",
+      "name": "No webhook configured",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        320,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.DLQ_DIR || '/data/dlq' }}/05_error_handler.jsonl",
+        "options": {
+          "append": true
+        },
+        "dataPropertyName": "data"
+      },
+      "id": "547cff47-77a7-57d6-9b56-3f33362dd02b",
+      "name": "Append failure to DLQ",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        320,
+        140
+      ]
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Redact and summarise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redact and summarise": {
+      "main": [
+        [
+          {
+            "node": "Alert webhook configured?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert webhook configured?": {
+      "main": [
+        [
+          {
+            "node": "Post to ops alert webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to ops alert webhook": {
+      "main": [
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No webhook configured": {
+      "main": [
+        [
+          {
+            "node": "Append failure to DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": ""
+  },
+  "versionId": "279d911d-be3c-5bcf-87ec-daeedcc09849",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "pinData": {}
+}

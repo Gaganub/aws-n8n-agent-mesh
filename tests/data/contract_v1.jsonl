@@ -1,0 +1,6 @@
+{"event_id":"evt-v1-001","source":"outlook","sender":"ops@example.com","subject":"Production incident: checkout 5xx","body":"Error budget burning. Need a decision in 10 minutes.","received_at":"2026-01-04T09:15:00Z"}
+{"event_id":"evt-v1-002","source":"github","sender":"notifications@example.com","subject":"[acme/widget] CI failed on main","body":"Workflow run failed on branch main. See logs for details."}
+{"event_id":"evt-v1-003","source":"zoho","sender":"newsletter@example.org","subject":"Weekly digest — issue #42","body":"Top stories this week. Unsubscribe at any time."}
+{"event_id":"evt-v1-004","source":"luma","sender":"calendar@example.net","subject":"Invite: platform review, Thu 16:00","body":"You are invited to the platform review. Agenda attached."}
+{"event_id":"evt-v1-005","source":"icloud","sender":"no-reply@example.com","subject":"50% off — limited time","body":"Act now. Buy now. Promotion ends tonight."}
+{"event_id":"evt-v1-006","source":"outlook","sender":"café@exämple.com","subject":"Réunion — synthèse 日本語","body":"Notes: naïve façade — 3 items.\nSecond line with \"quotes\" and a tab\there."}

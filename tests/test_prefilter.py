@@ -9,6 +9,7 @@ from src.prefilter import (
     Prefilter,
     PrefilterConfig,
     RedisDedupeStore,
+    ResilientDedupeStore,
     build_default_rules,
     canonical_payload,
     event_fingerprint,
@@ -78,8 +79,8 @@ def test_duplicate_returns_cached_result(make_event, prefilter: Prefilter) -> No
 
 def test_memory_store_expires_entries() -> None:
     store = InMemoryDedupeStore()
-    assert store.claim("key", ttl_seconds=0) is True
-    assert store.claim("key", ttl_seconds=0) is True  # immediately expired
+    assert store.claim("key", 0) is True
+    assert store.claim("key", 0) is True  # a zero-second lease is immediately expired
 
 
 def test_memory_store_get_json_roundtrip() -> None:
@@ -102,7 +103,13 @@ def test_make_store_with_unreachable_redis_degrades(monkeypatch) -> None:
 
     monkeypatch.setattr(RedisDedupeStore, "ping", unreachable)
     store = make_store("redis://127.0.0.1:6399/0")
-    assert isinstance(store, InMemoryDedupeStore)
+    # The resilient wrapper keeps Redis as the primary but serves from memory
+    # until the cooldown expires (ADR-0002).
+    assert isinstance(store, ResilientDedupeStore)
+    assert store.backend == "memory"
+    assert store.degraded_reasons() == ["dedupe_fallback_memory"]
+    assert store.claim("key", 60) is True
+    assert store.get_json("key") is None
 
 
 def test_make_store_requires_redis_when_fallback_disabled(monkeypatch) -> None:

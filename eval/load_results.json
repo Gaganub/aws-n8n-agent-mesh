@@ -1,0 +1,104 @@
+{
+  "generated_at": "2026-12-28T22:15:57+00:00",
+  "target": "http://127.0.0.1:8000",
+  "method": "locust local runner, HttpUser over real HTTP; unique event_id per request",
+  "worker": {
+    "provider_mode": "replay",
+    "dedupe_backend": "memory",
+    "version": "1.0.0"
+  },
+  "environment": {
+    "git_sha": "cdc72e4",
+    "python": "3.11.2",
+    "hostname": "e2b.local",
+    "cpu_count": 2,
+    "replay_latency_ms": "600",
+    "worker_threads": "80"
+  },
+  "scenarios": [
+    {
+      "clients": 1,
+      "duration_s": 10.0,
+      "requests": 33,
+      "failures": 0,
+      "rps": 2.88,
+      "latency_ms": {
+        "p50": 4,
+        "p95": 600,
+        "p99": 600,
+        "mean": 276.05
+      },
+      "routes": {
+        "rule": 18,
+        "llm": 15
+      },
+      "llm_avoidance": 0.5455,
+      "status_codes": {
+        "200": 33
+      }
+    },
+    {
+      "clients": 10,
+      "duration_s": 10.0,
+      "requests": 290,
+      "failures": 0,
+      "rps": 27.38,
+      "latency_ms": {
+        "p50": 600,
+        "p95": 600,
+        "p99": 620,
+        "mean": 311.69
+      },
+      "routes": {
+        "rule": 141,
+        "llm": 149
+      },
+      "llm_avoidance": 0.4862,
+      "status_codes": {
+        "200": 290
+      }
+    },
+    {
+      "clients": 50,
+      "duration_s": 10.0,
+      "requests": 1512,
+      "failures": 0,
+      "rps": 139.5,
+      "latency_ms": {
+        "p50": 31,
+        "p95": 610,
+        "p99": 670,
+        "mean": 295.7
+      },
+      "routes": {
+        "rule": 784,
+        "llm": 728
+      },
+      "llm_avoidance": 0.5185,
+      "status_codes": {
+        "200": 1512
+      }
+    },
+    {
+      "clients": 100,
+      "duration_s": 10.0,
+      "requests": 2498,
+      "failures": 0,
+      "rps": 224.0,
+      "latency_ms": {
+        "p50": 380,
+        "p95": 840,
+        "p99": 890,
+        "mean": 362.32
+      },
+      "routes": {
+        "rule": 1256,
+        "llm": 1242
+      },
+      "llm_avoidance": 0.5028,
+      "status_codes": {
+        "200": 2498
+      }
+    }
+  ]
+}

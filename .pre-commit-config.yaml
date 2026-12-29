@@ -1,0 +1,55 @@
+# Fast, deterministic hooks. Full gates (coverage, eval, compose, terraform) stay in CI.
+default_language_version:
+  python: python3.11
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: '^(eval/fixtures.*\.jsonl|docs/assets/)'
+      - id: end-of-file-fixer
+        exclude: '^(eval/fixtures.*\.jsonl|docs/assets/)'
+      - id: check-json
+        exclude: '^observability/grafana/dashboards/'
+      - id: check-yaml
+        args: ["--allow-multiple-documents"]
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=512"]
+      - id: detect-private-key
+      - id: no-commit-to-branch
+        args: ["--branch", "main"]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.11.2
+    hooks:
+      - id: mypy
+        name: mypy (src + eval)
+        files: '^(src|eval)/'
+        additional_dependencies:
+          - "pydantic>=2.7"
+          - "fastapi>=0.111"
+          - "httpx>=0.27"
+          - "redis>=5.0"
+          - "anyio>=4.3"
+          - "prometheus-client>=0.20"
+          - "types-pyyaml"
+        args: ["--config-file=pyproject.toml"]
+
+  - repo: local
+    hooks:
+      - id: fixtures-in-sync
+        name: eval fixtures match the generator and the frozen snapshot
+        entry: .venv/bin/python eval/build_fixtures.py --check
+        language: system
+        pass_filenames: false
+        files: '^eval/fixtures.*\.jsonl$'

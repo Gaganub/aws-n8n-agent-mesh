@@ -8,6 +8,8 @@ Outputs (300 DPI, dark theme):
 * ``docs/assets/latency_breakdown.png``      -- p50/p95 range bars, prefilter vs LLM
 * ``docs/assets/cost_savings_prefilter.png`` -- per-1k and monthly spend, raw vs gated
 * ``docs/assets/eval_confusion_matrix.png``  -- 5x5 category heatmap with P/R
+* ``docs/assets/latency_under_load.png``     -- p50/p95/p99 + throughput vs concurrency
+  (read from ``eval/load_results.json``; regenerate that with ``eval/load_test.py``)
 
 Every number is read from ``results.json``; nothing is hard-coded, so a re-run
 after a rule change produces updated and honest charts.
@@ -31,6 +33,7 @@ from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_RESULTS = REPO_ROOT / "eval" / "results.json"
 DEFAULT_OUT = REPO_ROOT / "docs" / "assets"
+DEFAULT_LOAD = REPO_ROOT / "eval" / "load_results.json"
 
 BG = "#0D1117"
 PANEL = "#11161D"
@@ -50,6 +53,7 @@ __all__ = [
     "chart_confusion_matrix",
     "chart_cost_savings",
     "chart_latency",
+    "chart_load",
     "main",
 ]
 
@@ -351,6 +355,94 @@ def chart_confusion_matrix(results: dict[str, Any], out_path: Path) -> Path:
     return out_path
 
 
+
+# --------------------------------------------------------------------------- #
+# Chart 4: latency under concurrent load
+# --------------------------------------------------------------------------- #
+
+
+def chart_load(load: dict[str, Any], out_path: Path) -> Path:
+    scenarios = load["scenarios"]
+    labels = [f"{scenario['clients']} client" + ("s" if scenario["clients"] != 1 else "") for scenario in scenarios]
+    positions = list(range(len(scenarios)))
+    colours = {"p50": ACCENT, "p95": WARN, "p99": BLUE}
+    width = 0.26
+
+    fig, (ax_latency, ax_rps) = plt.subplots(
+        1,
+        2,
+        figsize=(12.6, 5.5),
+        gridspec_kw={"width_ratios": [1.35, 1.0], "wspace": 0.30},
+    )
+    fig.subplots_adjust(left=0.065, right=0.975, top=0.755, bottom=0.235)
+
+    for index, percentile in enumerate(("p50", "p95", "p99")):
+        values = [scenario["latency_ms"][percentile] for scenario in scenarios]
+        offsets = [position + (index - 1) * width for position in positions]
+        bars = ax_latency.bar(
+            offsets, values, width=width, color=colours[percentile], alpha=0.9, label=percentile, edgecolor="none"
+        )
+        for bar, value in zip(bars, values, strict=True):
+            ax_latency.annotate(
+                f"{value:.0f}",
+                xy=(bar.get_x() + bar.get_width() / 2, value),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                fontsize=8.0,
+                color=TEXT,
+            )
+
+    ax_latency.set_xticks(positions)
+    ax_latency.set_xticklabels(labels, fontsize=9.5, color=TEXT)
+    ax_latency.set_ylabel("response time (ms)", fontsize=9.5, color=MUTED)
+    ax_latency.yaxis.grid(True, linewidth=0.6, color=GRID, alpha=0.5)
+    ax_latency.legend(frameon=False, fontsize=9, loc="upper left", labelcolor=TEXT)
+    _style_axes(ax_latency)
+
+    rps = [scenario["rps"] for scenario in scenarios]
+    bars = ax_rps.bar(positions, rps, width=0.5, color=NAVY, alpha=0.95, edgecolor="none")
+    for bar, scenario in zip(bars, scenarios, strict=True):
+        ax_rps.annotate(
+            f"{scenario['rps']:.0f} req/s\n{scenario['llm_avoidance']:.0%} avoided",
+            xy=(bar.get_x() + bar.get_width() / 2, bar.get_height()),
+            xytext=(0, 4),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8.2,
+            color=TEXT,
+            linespacing=1.3,
+        )
+    ax_rps.set_xticks(positions)
+    ax_rps.set_xticklabels(labels, fontsize=9.5, color=TEXT)
+    ax_rps.set_ylabel("throughput (requests/s)", fontsize=9.5, color=MUTED)
+    ax_rps.set_ylim(0, max(rps) * 1.35 if rps else 1)
+    ax_rps.yaxis.grid(True, linewidth=0.6, color=GRID, alpha=0.5)
+    _style_axes(ax_rps)
+
+    slowest = max(scenarios, key=lambda scenario: scenario["clients"])
+    _titles(
+        fig,
+        "Latency and throughput under concurrent load",
+        f"{len(scenarios)} scenarios  ·  up to {slowest['clients']} clients  ·  "
+        f"{slowest['rps']:.0f} req/s with {slowest['llm_avoidance']:.0%} of events resolved without a model",
+    )
+    worker = load.get("worker", {})
+    env = load.get("environment", {})
+    _footnote(
+        fig,
+        f"Measured with {load['method']}. Target: {load['target']} in {worker.get('provider_mode', '?')} mode with "
+        f"REPLAY_LATENCY_MS={env.get('replay_latency_ms', '?')} to model provider latency;\n"
+        f"worker threads={env.get('worker_threads', 'n/a')}, failures={sum(s['failures'] for s in scenarios)}. "
+        "Avoided = share of responses answered by the rule gate or the dedupe cache rather than a model call.\n"
+        "Reproduce: start the worker, then python eval/load_test.py --clients 1,10,50,100 --duration 10 "
+        "and python eval/generate_charts.py.",
+    )
+    fig.savefig(out_path, dpi=300, bbox_inches="tight", facecolor=fig.get_facecolor(), pad_inches=0.30)
+    plt.close(fig)
+    return out_path
+
+
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
@@ -360,6 +452,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate the README benchmark charts.")
     parser.add_argument("--results", type=Path, default=DEFAULT_RESULTS)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--load-results", type=Path, default=DEFAULT_LOAD)
     args = parser.parse_args(argv)
 
     if not args.results.exists():
@@ -375,6 +468,16 @@ def main(argv: list[str] | None = None) -> int:
         chart_cost_savings(results, args.out_dir / "cost_savings_prefilter.png"),
         chart_confusion_matrix(results, args.out_dir / "eval_confusion_matrix.png"),
     ]
+
+    if args.load_results.exists():
+        load = json.loads(args.load_results.read_text(encoding="utf-8"))
+        outputs.append(chart_load(load, args.out_dir / "latency_under_load.png"))
+    else:
+        print(
+            f"skipping the load chart: {args.load_results} not found "
+            "(run eval/load_test.py against a running worker)",
+            file=sys.stderr,
+        )
     for path in outputs:
         print(f"wrote {path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path}")
     return 0

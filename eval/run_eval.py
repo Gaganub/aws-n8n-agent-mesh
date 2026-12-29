@@ -26,9 +26,11 @@ Honesty rules baked in:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -39,9 +41,14 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+BOOTSTRAP_SEED = 20261228
+BOOTSTRAP_RESAMPLES = 1000
+PRICE_TABLE_AS_OF = "2026-12-28"
 if str(REPO_ROOT) not in sys.path:  # allow `python eval/run_eval.py` from anywhere
     sys.path.insert(0, str(REPO_ROOT))
 
+from eval.adversarial import ADVERSARIAL_PATH, evaluate_adversarial, load_adversarial  # noqa: E402
 from src.dlq import DeadLetterQueue, RetryPolicy  # noqa: E402
 from src.pipeline import TriagePipeline  # noqa: E402
 from src.prefilter import InMemoryDedupeStore, Prefilter  # noqa: E402
@@ -203,7 +210,7 @@ def build_eval_pipeline(
     profile_label = "measured"
     if latency_profile == "simulated":
         providers = [
-            SimulatedLatencyProvider(provider, sigma=SIM_PROFILE["sigma"], seed=SIM_PROFILE["seed"])
+            SimulatedLatencyProvider(provider, sigma=float(SIM_PROFILE["sigma"]), seed=int(SIM_PROFILE["seed"]))
             for provider in providers
         ]
         profile_label = (
@@ -324,7 +331,6 @@ def compute_cost_block(
 ) -> dict[str, Any]:
     """Like-for-like monthly cost of both architectures on the same price sheet."""
     pricing = DEFAULT_COSTS["gemini"]  # explicit, documented price sheet
-    per_event: list[dict[str, float]] = []
 
     # Baseline: every event goes to the model with a full prompt.
     baseline_input_tokens = 0
@@ -352,7 +358,7 @@ def compute_cost_block(
         baseline_input_tokens, mean_output_tokens * len(fixtures)
     )
 
-    per_event = [
+    token_detail: list[dict[str, Any]] = [
         {"id": o.fixture_id, "route": o.route, "input_tokens": o.input_tokens, "output_tokens": o.output_tokens}
         for o in outcomes
     ]
@@ -392,8 +398,103 @@ def compute_cost_block(
         "monthly_savings_usd": round(monthly_baseline - monthly_gated, 2),
         "savings_pct": round(savings_pct, 2),
         "mean_output_tokens": mean_output_tokens,
-        "per_event": per_event,
+        "per_event": token_detail,
     }
+
+
+
+def _macro_f1(pairs: list[tuple[str, str]]) -> float:
+    labels = [category.value for category in CATEGORY_ORDER]
+    f1s: list[float] = []
+    for label in labels:
+        tp = sum(1 for expected, predicted in pairs if expected == label and predicted == label)
+        fp = sum(1 for expected, predicted in pairs if expected != label and predicted == label)
+        fn = sum(1 for expected, predicted in pairs if expected == label and predicted != label)
+        if tp + fp + fn == 0:
+            continue
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        f1s.append(0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall))
+    return statistics.fmean(f1s) if f1s else 0.0
+
+
+def bootstrap_confidence(
+    outcomes: list[FixtureOutcome],
+    *,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    seed: int = BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """Seeded percentile bootstrap so a 187-case swing is not read as precision."""
+    pairs = [(o.expected, o.predicted) for o in outcomes]
+    if not pairs:
+        return {"resamples": 0, "seed": seed, "accuracy_95": [0.0, 0.0], "macro_f1_95": [0.0, 0.0]}
+    rng = random.Random(seed)
+    accuracies: list[float] = []
+    f1s: list[float] = []
+    for _ in range(resamples):
+        sample = [pairs[rng.randrange(len(pairs))] for _ in range(len(pairs))]
+        accuracies.append(sum(1 for expected, predicted in sample if expected == predicted) / len(sample))
+        f1s.append(_macro_f1(sample))
+    accuracies.sort()
+    f1s.sort()
+    lower = max(0, int(0.025 * resamples) - 1)
+    upper = min(resamples - 1, int(0.975 * resamples))
+    return {
+        "resamples": resamples,
+        "seed": seed,
+        "method": "percentile bootstrap, 95% interval",
+        "accuracy_95": [round(accuracies[lower], 4), round(accuracies[upper], 4)],
+        "macro_f1_95": [round(f1s[lower], 4), round(f1s[upper], 4)],
+    }
+
+
+def git_sha() -> str:
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True, timeout=5
+        ).stdout.strip()
+    except Exception:  # noqa: BLE001 - provenance must never break the harness
+        return "unknown"
+
+
+def compare_with_baseline(
+    current: dict[str, Any],
+    baseline: dict[str, Any],
+    *,
+    max_accuracy_drop: float,
+    max_p95_drift: float,
+) -> tuple[list[str], dict[str, Any]]:
+    """Return (failures, deltas) for the CI regression gate."""
+    failures: list[str] = []
+    deltas: dict[str, Any] = {}
+
+    accuracy_delta = round(current["accuracy"] - baseline["accuracy"], 4)
+    deltas["accuracy"] = {"baseline": baseline["accuracy"], "current": current["accuracy"], "delta": accuracy_delta}
+    if accuracy_delta < -abs(max_accuracy_drop):
+        failures.append(
+            f"accuracy regressed {accuracy_delta:+.4f} (allowed drop {max_accuracy_drop:.4f})"
+        )
+
+    f1_delta = round(current["macro_f1"] - baseline["macro_f1"], 4)
+    deltas["macro_f1"] = {"baseline": baseline["macro_f1"], "current": current["macro_f1"], "delta": f1_delta}
+    if f1_delta < -abs(max_accuracy_drop):
+        failures.append(f"macro F1 regressed {f1_delta:+.4f}")
+
+    for stage in ("prefilter", "llm", "total"):
+        base_p95 = baseline.get("latency_ms", {}).get(stage, {}).get("p95", 0.0)
+        current_p95 = current.get("latency_ms", {}).get(stage, {}).get("p95", 0.0)
+        drift = round((current_p95 - base_p95) / base_p95, 4) if base_p95 else 0.0
+        deltas[f"p95_{stage}_ms"] = {
+            "baseline": base_p95,
+            "current": current_p95,
+            "drift_pct": round(drift * 100, 2),
+        }
+        if base_p95 and drift > max_p95_drift:
+            failures.append(
+                f"{stage} p95 drifted +{drift:.1%} (baseline {base_p95:.2f} ms -> {current_p95:.2f} ms)"
+            )
+
+    return failures, deltas
 
 
 def summarise(
@@ -405,6 +506,8 @@ def summarise(
     mode: str,
     latency_profile: str,
     errors: list[str],
+    fixtures_sha256: str = "",
+    fixtures_name: str = "",
 ) -> dict[str, Any]:
     total = len(outcomes)
     correct = sum(1 for o in outcomes if o.expected == o.predicted)
@@ -436,6 +539,10 @@ def summarise(
             "count": len(fixtures),
             "sources": dict(sorted(sources.items())),
             "categories": dict(sorted(Counter(f["expected_category"] for f in fixtures).items())),
+            # Content hash of the corpus: results are reported against a hash,
+            # not against "whatever the corpus was that day".
+            "sha256": fixtures_sha256,
+            "path": fixtures_name,
         },
         "accuracy": round(accuracy, 4),
         "correct": correct,
@@ -476,6 +583,13 @@ def summarise(
         "per_class": class_metrics,
         "per_source": per_source,
         "per_fixture": [o.__dict__ for o in outcomes],
+        "confidence_intervals": bootstrap_confidence(outcomes),
+        "provenance": {
+            "git_sha": git_sha(),
+            "seed": BOOTSTRAP_SEED,
+            "pricing_as_of": PRICE_TABLE_AS_OF,
+            "token_estimator": "ceil(chars/4); live providers report exact usage",
+        },
         "errors": errors,
     }
 
@@ -510,6 +624,18 @@ def _print_summary(results: dict[str, Any]) -> None:
           f"${costs['monthly_baseline_usd']:.2f} raw at {costs['monthly_events']} events")
     print(f"schema probes   : {probe['accepted']} accepted / {probe['repaired']} repaired / "
           f"{probe['rejected']} rejected (correct: {probe['correct']})")
+    ci = results["confidence_intervals"]
+    print(f"95% CI          : accuracy {ci['accuracy_95'][0]:.1%}-{ci['accuracy_95'][1]:.1%} | "
+          f"macro F1 {ci['macro_f1_95'][0]:.3f}-{ci['macro_f1_95'][1]:.3f} "
+          f"({ci['resamples']} bootstrap resamples)")
+    adversarial = results["adversarial"]
+    print(f"adversarial     : {adversarial['cases']} cases | attack success "
+          f"{adversarial['attack_success_rate']:.1%} ({adversarial['attack_successes']} successes)")
+    regression = results.get("regression")
+    if regression:
+        delta = regression["deltas"]["accuracy"]
+        print(f"vs baseline     : accuracy {delta['delta']:+.4f} | "
+              f"p95 drift {regression['deltas']['p95_llm_ms']['drift_pct']:+.2f}% (llm)")
     if results["errors"]:
         print(f"errors          : {len(results['errors'])}")
         for error in results["errors"][:5]:
@@ -530,6 +656,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixtures", type=Path, default=FIXTURES_PATH)
     parser.add_argument("--monthly-events", type=int, default=12_000)
     parser.add_argument("--min-accuracy", type=float, default=0.0)
+    parser.add_argument(
+        "--max-attack-success",
+        type=float,
+        default=0.0,
+        help="fail if the adversarial attack success rate exceeds this (default: 0.0)",
+    )
+    parser.add_argument("--adversarial", type=Path, default=ADVERSARIAL_PATH)
+    parser.add_argument("--baseline", type=Path, default=None, help="compare against a previous results.json")
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="exit non-zero when accuracy drops or p95 drifts beyond the thresholds",
+    )
+    parser.add_argument("--max-accuracy-drop", type=float, default=0.02)
+    parser.add_argument("--max-p95-drift", type=float, default=0.25)
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
 
@@ -543,6 +684,8 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode, latency_profile=args.latency_profile, dlq_path=Path(tmpdir) / "dlq.jsonl"
         )
         outcomes, dedupe_hits, errors = evaluate(pipeline, fixtures)
+        adversarial_cases = load_adversarial(args.adversarial)
+        adversarial = evaluate_adversarial(pipeline, adversarial_cases)
 
     results = summarise(
         outcomes,
@@ -552,7 +695,24 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         latency_profile=profile_label,
         errors=errors,
+        fixtures_sha256=hashlib.sha256(args.fixtures.read_bytes()).hexdigest(),
+        fixtures_name=args.fixtures.name,
     )
+    results["adversarial"] = adversarial
+
+    regression_failures: list[str] = []
+    if args.baseline is not None:
+        if not args.baseline.exists():
+            print(f"baseline {args.baseline} not found", file=sys.stderr)
+            return 1
+        baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+        regression_failures, deltas = compare_with_baseline(
+            results,
+            baseline,
+            max_accuracy_drop=args.max_accuracy_drop,
+            max_p95_drift=args.max_p95_drift,
+        )
+        results["regression"] = {"baseline": str(args.baseline), "deltas": deltas, "failures": regression_failures}
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
@@ -572,6 +732,12 @@ def main(argv: list[str] | None = None) -> int:
         failures.append("idempotency: not every replay was deduplicated")
     if results["errors"]:
         failures.append(f"{len(results['errors'])} fixture(s) failed to triage")
+    failures.extend(regression_failures)
+    attack_rate = results["adversarial"]["attack_success_rate"]
+    if attack_rate > args.max_attack_success:
+        failures.append(
+            f"attack success rate {attack_rate:.1%} exceeds {args.max_attack_success:.1%}"
+        )
 
     if failures:
         for failure in failures:

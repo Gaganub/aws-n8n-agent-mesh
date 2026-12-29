@@ -11,13 +11,14 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.hypothesis/
 .coverage
 .coverage.*
 coverage.xml
 htmlcov/
 
 # Local runtime state (dead-letter logs, archives)
-data/
+/data/
 *.jsonl.tmp
 
 # Charts are committed on purpose (README embeds them); results are too.
@@ -32,3 +33,11 @@ data/
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Terraform
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/.terraform/
+infra/terraform/.terraform.lock.hcl
+infra/terraform/terraform.tfvars
+infra/terraform/crash.log

@@ -1,0 +1,105 @@
+name: deploy
+
+# Manual, environment-gated rollout of the worker image to ECS.
+#
+# Authentication is GitHub OIDC -> the Terraform-created deploy role. There are
+# no static AWS keys in this repository or in its secrets; the only value the
+# workflow needs is the role ARN:
+#
+#   gh secret set AWS_DEPLOY_ROLE_ARN   # value: terraform output -raw deploy_role_arn
+#
+# Until that secret exists the job fails fast with an explanatory message rather
+# than half-deploying.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment to deploy through
+        type: environment
+        default: production
+        required: true
+      image_tag:
+        description: Tag to deploy (defaults to the commit SHA)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ github.event.inputs.environment || 'production' }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+  ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+  ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+  TASK_FAMILY: ${{ vars.TASK_FAMILY }}
+
+jobs:
+  deploy:
+    name: build, push, roll out
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'production' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Explain the missing prerequisite and stop
+        if: ${{ env.AWS_REGION == '' || env.ECR_REPOSITORY == '' || env.ECS_SERVICE == '' }}
+        run: |
+          echo "::error::Deploy variables are not configured."
+          echo "Set repository variables AWS_REGION, ECR_REPOSITORY, ECS_CLUSTER, ECS_SERVICE, TASK_FAMILY"
+          echo "from 'terraform output', and the secret AWS_DEPLOY_ROLE_ARN."
+          exit 1
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-deploy-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push
+        id: build
+        env:
+          TAG: ${{ github.event.inputs.image_tag || github.sha }}
+        run: |
+          set -euo pipefail
+          IMAGE="${ECR_REPOSITORY}:${TAG}"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          DIGEST="$(aws ecr describe-images --repository-name "${ECR_REPOSITORY#*/}" \
+            --image-ids imageTag="$TAG" --query 'imageDetails[0].imageDigest' --output text)"
+          echo "image=${ECR_REPOSITORY}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Render the task definition with the new digest
+        id: taskdef
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: ${{ vars.TASK_FAMILY }}
+          container-name: worker
+          image: ${{ steps.build.outputs.image }}
+
+      - name: Deploy and wait for stability
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.taskdef.outputs.task-definition }}
+          service: ${{ env.ECS_SERVICE }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
+
+      - name: Smoke test the public endpoint
+        if: ${{ vars.PUBLIC_BASE_URL != '' }}
+        run: |
+          set -euo pipefail
+          curl -fsS "${PUBLIC_BASE_URL}/health"
+          curl -fsS "${PUBLIC_BASE_URL}/metrics" | head -5
+        env:
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}

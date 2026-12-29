@@ -1,0 +1,25 @@
+# Copy to terraform.tfvars and fill in YOUR values.
+# Nothing here is a credential: secrets live in SSM Parameter Store and are
+# referenced by ARN. No account ID belongs in this file either -- ARNs you paste
+# in are yours, and the file is gitignored.
+
+aws_region  = "eu-west-1"
+project     = "agent-mesh"
+environment = "dev"
+
+# Full ECR URI for the worker image (from `terraform output ecr_repository_url`).
+image = "REPLACE-ME.dkr.ecr.eu-west-1.amazonaws.com/agent-mesh-dev-worker:latest"
+
+github_repository = "YOUR-GITHUB-USER/aws-n8n-agent-mesh"
+github_branch     = "main"
+
+# Create these in SSM Parameter Store first (SecureString), then paste the ARNs:
+#   aws ssm put-parameter --name /agent-mesh/gemini-api-key --type SecureString --value ...
+gemini_api_key_parameter_arn = ""
+ops_api_token_parameter_arn   = ""
+
+# Leave empty for an HTTP-only demo; set an ACM ARN for production.
+certificate_arn = ""
+
+enable_nat_gateway = true
+desired_count      = 2

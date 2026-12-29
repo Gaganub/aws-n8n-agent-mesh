@@ -19,7 +19,7 @@ import json
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -50,6 +50,7 @@ __all__ = [
 ]
 
 MAX_BODY_CHARS = 20_000
+MAX_LABEL_CHARS = 64
 MAX_RATIONALE_CHARS = 600
 
 
@@ -120,6 +121,7 @@ class TriageEvent(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, validate_assignment=True)
 
+    schema_version: Literal["1.0"] = "1.0"
     source: Source
     event_id: str = Field(min_length=1, max_length=256)
     received_at: datetime = Field(default_factory=_utcnow)
@@ -141,6 +143,9 @@ class TriageEvent(BaseModel):
     @classmethod
     def _normalise_labels(cls, value: list[str]) -> list[str]:
         cleaned = [label.strip().lower() for label in value if label.strip()]
+        oversized = [label for label in cleaned if len(label) > MAX_LABEL_CHARS]
+        if oversized:
+            raise ValueError(f"labels must be <= {MAX_LABEL_CHARS} characters")
         return sorted(set(cleaned))
 
     @property
@@ -182,6 +187,7 @@ class TriageResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    schema_version: Literal["1.0"] = "1.0"
     category: Category
     priority: Priority = Priority.MEDIUM
     confidence: float = Field(ge=0.0, le=1.0)
@@ -207,6 +213,7 @@ class TriageResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    schema_version: Literal["1.0"] = "1.0"
     event_id: str
     source: Source
     duplicate: bool = False
@@ -215,6 +222,8 @@ class TriageResponse(BaseModel):
     latency_ms: float = Field(ge=0)
     idempotency_key: str
     result: TriageResult
+    trace_id: str | None = None
+    degraded: list[str] = Field(default_factory=list)
 
 
 class LLMOutputError(ValueError):

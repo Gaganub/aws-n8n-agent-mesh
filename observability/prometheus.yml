@@ -1,0 +1,13 @@
+# Prometheus scrape configuration for the optional `observability` compose profile.
+# The worker exposes /metrics on the compose network; nothing here is public.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: triage-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["worker:8000"]
+        labels:
+          service: triage-worker

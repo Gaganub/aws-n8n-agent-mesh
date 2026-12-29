@@ -31,6 +31,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -531,7 +532,7 @@ def _event_from_prompt(user: str) -> TriageEvent:
     subject_match = re.search(r"^SUBJECT:\s*(.+)$", user, re.MULTILINE)
     body_match = re.search(r"^BODY:\n(.*)$", user, re.MULTILINE | re.DOTALL)
     return TriageEvent(
-        source=source_match.group(1) if source_match else "zoho",
+        source=Source(source_match.group(1)) if source_match else Source.ZOHO,
         event_id="prompt-replay",
         sender=sender_match.group(1) if sender_match else "unknown@example.com",
         subject=subject_match.group(1) if subject_match else "",
@@ -678,17 +679,17 @@ class LLMRouter:
 def build_router(
     *,
     mode: str | None = None,
-    env: dict[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
     replay_latency_ms: float | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> LLMRouter:
     """Construct a router from ``LLM_MODE`` and environment variables."""
-    env = env if env is not None else os.environ
-    resolved_mode = (mode or env.get("LLM_MODE", "auto")).strip().lower()
-    allow_replay_fallback = env.get("ALLOW_REPLAY_FALLBACK", "true").strip().lower() in {"1", "true", "yes"}
+    source_env: Mapping[str, str] = env if env is not None else os.environ
+    resolved_mode = (mode or source_env.get("LLM_MODE", "auto")).strip().lower()
+    allow_replay_fallback = source_env.get("ALLOW_REPLAY_FALLBACK", "true").strip().lower() in {"1", "true", "yes"}
 
-    gemini_key = env.get("GEMINI_API_KEY", "").strip()
-    openai_key = env.get("OPENAI_API_KEY", "").strip()
+    gemini_key = source_env.get("GEMINI_API_KEY", "").strip()
+    openai_key = source_env.get("OPENAI_API_KEY", "").strip()
     providers: list[LLMProvider] = []
 
     if resolved_mode == "replay":
@@ -696,11 +697,11 @@ def build_router(
 
     if resolved_mode in {"gemini", "auto"} and gemini_key:
         providers.append(
-            GeminiProvider(gemini_key, model=env.get("GEMINI_MODEL", "gemini-2.0-flash"), transport=transport)
+            GeminiProvider(gemini_key, model=source_env.get("GEMINI_MODEL", "gemini-2.0-flash"), transport=transport)
         )
     if resolved_mode in {"openai", "auto"} and openai_key:
         providers.append(
-            OpenAIProvider(openai_key, model=env.get("OPENAI_MODEL", "gpt-4o-mini"), transport=transport)
+            OpenAIProvider(openai_key, model=source_env.get("OPENAI_MODEL", "gpt-4o-mini"), transport=transport)
         )
 
     if resolved_mode == "gemini" and not gemini_key:

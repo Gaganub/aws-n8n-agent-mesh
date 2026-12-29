@@ -15,11 +15,20 @@ services:
     image: redis:7.4-alpine
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
     restart: unless-stopped
+    read_only: true
+    # The 7.4-alpine entrypoint drops root itself with setpriv. That requires
+    # exactly these two capabilities; with none, it dies with
+    # "setpriv: setresuid failed: Operation not permitted" and restart-loops.
+    cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID"]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
+    tmpfs:
+      - /tmp
     volumes:
       - redis_data:/data
 
@@ -28,13 +37,24 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    # The worker writes exactly one thing (the dead-letter log in /data).
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "8000:8000"
     environment:
       PORT: "8000"
       REDIS_URL: redis://redis:6379/0
       ALLOW_MEMORY_FALLBACK: ${ALLOW_MEMORY_FALLBACK:-true}
+      DEDUPE_FAIL_MODE: ${DEDUPE_FAIL_MODE:-open}
+      DEDUPE_MEMORY_MAX_ENTRIES: ${DEDUPE_MEMORY_MAX_ENTRIES:-10000}
       IDEMPOTENCY_TTL_SECONDS: ${IDEMPOTENCY_TTL_SECONDS:-604800}
+      IDEMPOTENCY_LEASE_SECONDS: ${IDEMPOTENCY_LEASE_SECONDS:-60}
+      MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-262144}
+      OPS_API_TOKEN: ${OPS_API_TOKEN:-}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      WORKER_THREADS: ${WORKER_THREADS:-80}
       LLM_MODE: ${LLM_MODE:-replay}
       ALLOW_REPLAY_FALLBACK: ${ALLOW_REPLAY_FALLBACK:-true}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -45,6 +65,8 @@ services:
       LLM_RETRY_ATTEMPTS: ${LLM_RETRY_ATTEMPTS:-3}
       DLQ_PATH: /data/dlq.jsonl
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    tmpfs:
+      - /tmp
     volumes:
       - ./data:/data
     depends_on:
@@ -64,6 +86,10 @@ services:
   n8n:
     image: docker.n8n.io/n8nio/n8n:1.74.1
     restart: unless-stopped
+    # n8n writes outside its data volume, so it is not read-only; it is still
+    # unprivileged, capability-free and cannot gain privileges.
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "5678:5678"
     environment:
@@ -80,6 +106,7 @@ services:
       WORKER_BASE_URL: ${WORKER_BASE_URL:-http://worker:8000}
       DLQ_DIR: ${DLQ_DIR:-/data/dlq}
       BRIEF_DIR: ${BRIEF_DIR:-/data/briefs}
+      OPS_API_TOKEN: ${OPS_API_TOKEN:-}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-https://alerts.example.com/hooks/ops}
       CALENDAR_WEBHOOK_URL: ${CALENDAR_WEBHOOK_URL:-https://calendar.example.com/hooks/holds}
       ENG_WEBHOOK_URL: ${ENG_WEBHOOK_URL:-https://chat.example.com/hooks/engineering}
@@ -90,6 +117,8 @@ services:
       GITHUB_REPO: ${GITHUB_REPO:-acme-labs/rocket-sim}
       ARXIV_QUERY: ${ARXIV_QUERY:-cat:cs.RO+OR+cat:astro-ph.IM}
       ARXIV_GH_QUERY: ${ARXIV_GH_QUERY:-topic:robotics+OR+topic:humanoid}
+    tmpfs:
+      - /tmp
     volumes:
       - n8n_data:/home/node/.n8n
       - ./workflows:/workflows:ro
@@ -97,6 +126,16 @@ services:
     depends_on:
       worker:
         condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:5678/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   # One-shot importer: loads the sanitized workflow JSONs into a fresh n8n.
   # Kept behind a profile so the default `up` never blocks on it.
@@ -114,6 +153,45 @@ services:
         condition: service_started
     restart: "no"
 
+  # Optional: `docker compose --profile observability up -d` adds Prometheus
+  # (scrapes the worker) and Grafana (pre-provisioned dashboard + datasource).
+  prometheus:
+    image: prom/prometheus:v2.53.2
+    profiles: ["observability"]
+    restart: unless-stopped
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      worker:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-dev-only-replace-me}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+
 volumes:
   redis_data:
   n8n_data:
+  prometheus_data:
+  grafana_data:
